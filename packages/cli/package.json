@@ -1,0 +1,18 @@
+{
+  "name": "@versionhub/cli",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "vh": "./bin/vh.js"
+  },
+  "dependencies": {
+    "@versionhub/engine": "*"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "CLI tool for VersionHub"
+}

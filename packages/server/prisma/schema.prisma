@@ -1,0 +1,108 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+
+}
+
+model User {
+  id           String       @id @default(cuid())
+  username     String       @unique
+  email        String       @unique
+  passwordHash String
+  googleId     String?   @unique
+  displayName  String?
+  bio          String?
+  location     String?
+  website      String?
+  avatarUrl    String?
+  createdAt    DateTime     @default(now())
+
+  repositories Repository[]
+  commits      Commit[]
+  reviews      Review[]
+  comments     Comment[]
+  tokens       AccessToken[]
+}
+
+model Repository {
+  id            String   @id @default(cuid())
+  ownerId       String
+  owner         User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name          String
+  slug          String
+  description   String?
+  isPublic      Boolean  @default(false)
+  defaultBranch String   @default("main")
+  createdAt     DateTime @default(now())
+
+  branches      Branch[]
+  commits       Commit[]
+  reviews       Review[]
+
+  @@unique([ownerId, slug])
+}
+
+model Branch {
+  id         String     @id @default(cuid())
+  repoId     String
+  repo       Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  name       String
+  commitHash String?
+  updatedAt  DateTime   @updatedAt
+
+  @@unique([repoId, name])
+}
+
+model Commit {
+  id        String     @id @default(cuid())
+  repoId    String
+  repo      Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User       @relation(fields: [authorId], references: [id])
+  hash      String
+  parent    String?
+  branch    String     @default("main")
+  message   String
+  createdAt DateTime   @default(now())
+
+  @@unique([repoId, hash])
+}
+
+model Review {
+  id           Int        @id @default(autoincrement())
+  repoId       String
+  repo         Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User       @relation(fields: [authorId], references: [id])
+  title        String
+  description  String?
+  sourceBranch String
+  targetBranch String     @default("main")
+  status       String     @default("Open") // "Open" | "Merged" | "Closed"
+  createdAt    DateTime   @default(now())
+
+  comments     Comment[]
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  reviewId  Int
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  file      String?
+  text      String
+  createdAt DateTime @default(now())
+}
+
+model AccessToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  tokenHash String   @unique
+  createdAt DateTime @default(now())
+}
