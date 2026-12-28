@@ -65,9 +65,42 @@ export default function OrgsPage({ user = null, onRepositoryCreated }) {
   }, [slug]);
 
   useEffect(() => {
-    if (slug) loadOrg();
-    else loadList();
-  }, [loadList, loadOrg, slug]);
+    let active = true;
+    if (slug) {
+      orgApi
+        .get(slug)
+        .then(({ data }) => {
+          if (!active) return;
+          setOrg(data?.org || null);
+          setError("");
+        })
+        .catch((err) => {
+          if (!active) return;
+          setError(err.response?.data?.error || "Organization not found.");
+          setOrg(null);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    } else {
+      orgApi
+        .list()
+        .then(({ data }) => {
+          if (!active) return;
+          setOrgs(data?.orgs ?? []);
+          setError("");
+        })
+        .catch((err) => {
+          if (active) setError(err.response?.data?.error || "Failed to load organizations.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
   const handleCreateOrg = async (e) => {
     e.preventDefault();

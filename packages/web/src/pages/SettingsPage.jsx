@@ -18,6 +18,8 @@ import {
   Bell,
   Lock,
   Box,
+  MailCheck,
+  ShieldCheck,
 } from "lucide-react";
 import { authApi, tokenApi } from "../lib/api";
 import Avatar3DPicker from "../components/profile/Avatar3DPicker";
@@ -62,12 +64,30 @@ export default function SettingsPage({
     error: "",
   });
   const [tokenName, setTokenName] = useState("");
+  const [tokenScopes, setTokenScopes] = useState(["repo:read", "repo:write"]);
+  const [tokenExpiry, setTokenExpiry] = useState("90");
   const [creatingToken, setCreatingToken] = useState(false);
   const [newRawToken, setNewRawToken] = useState("");
   const [tokenActionError, setTokenActionError] = useState("");
   const [revokeTarget, setRevokeTarget] = useState(null);
   const [revoking, setRevoking] = useState(false);
   const [copiedId, setCopiedId] = useState("");
+
+  // Email verification state
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyNotice, setVerifyNotice] = useState("");
+  const [verifyPreviewUrl, setVerifyPreviewUrl] = useState("");
+  const [verifyError, setVerifyError] = useState("");
+
+  // Real TOTP 2FA state
+  const [twoFaSetup, setTwoFaSetup] = useState(null); // { secret, qrCodeDataUrl }
+  const [twoFaCode, setTwoFaCode] = useState("");
+  const [twoFaDisablePassword, setTwoFaDisablePassword] = useState("");
+  const [twoFaDisableCode, setTwoFaDisableCode] = useState("");
+  const [backupCodes, setBackupCodes] = useState([]);
+  const [twoFaBusy, setTwoFaBusy] = useState(false);
+  const [twoFaError, setTwoFaError] = useState("");
+  const [twoFaNotice, setTwoFaNotice] = useState("");
 
   const [prefs, setPrefs] = useState(() => {
     const serverPrefs =
@@ -84,7 +104,6 @@ export default function SettingsPage({
         notifyReviews: saved?.notifyReviews ?? true,
         notifySecurity: saved?.notifySecurity ?? true,
         notifyDigest: Boolean(saved?.notifyDigest),
-        twoFactorUi: Boolean(saved?.twoFactorUi),
       };
     } catch {
       return {
@@ -94,7 +113,6 @@ export default function SettingsPage({
         notifyReviews: true,
         notifySecurity: true,
         notifyDigest: false,
-        twoFactorUi: false,
       };
     }
   });
@@ -182,7 +200,11 @@ export default function SettingsPage({
     setTokenActionError("");
     setNewRawToken("");
     try {
-      const { data } = await tokenApi.create(trimmed);
+      const { data } = await tokenApi.create({
+        name: trimmed,
+        scopes: tokenScopes.length > 0 ? tokenScopes : ["repo:read"],
+        expiresInDays: tokenExpiry === "never" ? null : Number(tokenExpiry),
+      });
       const revealed =
         data?.plainToken || data?.rawToken || data?.token?.rawToken || "";
       if (revealed) {
@@ -243,6 +265,85 @@ export default function SettingsPage({
     }
     setPrefsSaved(true);
     setTimeout(() => setPrefsSaved(false), 2200);
+  };
+
+  const handleSendVerification = async () => {
+    setVerifyBusy(true);
+    setVerifyError("");
+    setVerifyNotice("");
+    setVerifyPreviewUrl("");
+    try {
+      const { data } = await authApi.sendVerificationEmail();
+      setVerifyNotice(data?.message || "Verification email sent.");
+      if (data?.devPreviewUrl) setVerifyPreviewUrl(data.devPreviewUrl);
+    } catch (err) {
+      setVerifyError(
+        err.response?.data?.error || "Failed to send verification email."
+      );
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleSetupTwoFactor = async () => {
+    setTwoFaBusy(true);
+    setTwoFaError("");
+    setTwoFaNotice("");
+    try {
+      const { data } = await authApi.setupTwoFactor();
+      setTwoFaSetup(data);
+    } catch (err) {
+      setTwoFaError(err.response?.data?.error || "Failed to start 2FA setup.");
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const handleEnableTwoFactor = async (e) => {
+    e.preventDefault();
+    setTwoFaBusy(true);
+    setTwoFaError("");
+    setTwoFaNotice("");
+    try {
+      const { data } = await authApi.enableTwoFactor(twoFaCode.trim());
+      if (data?.user) onUserUpdate?.(data.user);
+      setBackupCodes(data?.backupCodes ?? []);
+      setTwoFaSetup(null);
+      setTwoFaCode("");
+      setTwoFaNotice("Two-factor authentication is now enabled.");
+    } catch (err) {
+      setTwoFaError(err.response?.data?.error || "Invalid verification code.");
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const handleDisableTwoFactor = async (e) => {
+    e.preventDefault();
+    setTwoFaBusy(true);
+    setTwoFaError("");
+    setTwoFaNotice("");
+    try {
+      const { data } = await authApi.disableTwoFactor({
+        code: twoFaDisableCode.trim() || undefined,
+        password: twoFaDisablePassword || undefined,
+      });
+      if (data?.user) onUserUpdate?.(data.user);
+      setTwoFaDisableCode("");
+      setTwoFaDisablePassword("");
+      setBackupCodes([]);
+      setTwoFaNotice("Two-factor authentication disabled.");
+    } catch (err) {
+      setTwoFaError(err.response?.data?.error || "Failed to disable 2FA.");
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const toggleTokenScope = (scope) => {
+    setTokenScopes((prev) =>
+      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]
+    );
   };
 
   const handleSignOut = async () => {
@@ -465,8 +566,38 @@ export default function SettingsPage({
                     <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Email
                     </dt>
-                    <dd className="mt-1 text-sm text-slate-200">{user?.email}</dd>
+                    <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-200">
+                      <span>{user?.email}</span>
+                      {user?.emailVerifiedAt ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <MailCheck className="h-3 w-3" /> Verified
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={verifyBusy}
+                          onClick={handleSendVerification}
+                          className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                        >
+                          {verifyBusy ? "Sending..." : "Verify email"}
+                        </button>
+                      )}
+                    </dd>
                   </div>
+                  {(verifyNotice || verifyError || verifyPreviewUrl) && (
+                    <div className="sm:col-span-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs">
+                      {verifyError && <p className="text-rose-300">{verifyError}</p>}
+                      {verifyNotice && <p className="text-emerald-300">{verifyNotice}</p>}
+                      {verifyPreviewUrl && (
+                        <a
+                          href={verifyPreviewUrl}
+                          className="mt-1 inline-block font-mono text-[11px] text-sky-400 underline break-all"
+                        >
+                          Open dev verification link: {verifyPreviewUrl}
+                        </a>
+                      )}
+                    </div>
+                  )}
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
                     <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Joined
@@ -648,7 +779,7 @@ export default function SettingsPage({
               <div className="border-b border-slate-800/80 pb-4">
                 <h2 className="text-base font-bold text-white">Security</h2>
                 <p className="text-xs text-slate-400">
-                  Review session authentication and two-factor preferences.
+                  Manage session security, email verification, and TOTP two-factor authentication.
                 </p>
               </div>
 
@@ -659,36 +790,183 @@ export default function SettingsPage({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-                <div>
-                  <p className="font-semibold text-slate-100">
-                    Two-Factor Authentication (Preview)
-                  </p>
-                  <p className="mt-0.5 text-slate-400">
-                    TOTP enforcement requires backend 2FA enrollment endpoints.
-                  </p>
+              {/* Real Email Verification status */}
+              <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-100">Email verification</p>
+                    <p className="mt-0.5 text-slate-400">
+                      {user?.emailVerifiedAt
+                        ? `Verified on ${new Date(user.emailVerifiedAt).toLocaleDateString()}`
+                        : "Verify your email to secure password recovery."}
+                    </p>
+                  </div>
+                  {user?.emailVerifiedAt ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-semibold text-emerald-300">
+                      <MailCheck className="h-3.5 w-3.5" /> Verified
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={verifyBusy}
+                      onClick={handleSendVerification}
+                      className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                    >
+                      {verifyBusy ? "Sending..." : "Send verification email"}
+                    </button>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = { ...prefs, twoFactorUi: !prefs.twoFactorUi };
-                    setPrefs(next);
-                    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-                    try {
-                      const { data } = await authApi.updatePreferences(next);
-                      if (data?.user) onUserUpdate?.(data.user);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`rounded-xl border px-3 py-1.5 font-semibold transition ${
-                    prefs.twoFactorUi
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                      : "border-slate-700 bg-slate-800 text-slate-300"
-                  }`}
-                >
-                  {prefs.twoFactorUi ? "Enabled (UI)" : "Enable (UI)"}
-                </button>
+                {verifyError && <p className="text-rose-300">{verifyError}</p>}
+                {verifyNotice && <p className="text-emerald-300">{verifyNotice}</p>}
+                {verifyPreviewUrl && (
+                  <a
+                    href={verifyPreviewUrl}
+                    className="block font-mono text-[11px] text-sky-400 underline break-all"
+                  >
+                    Dev verification link: {verifyPreviewUrl}
+                  </a>
+                )}
+              </div>
+
+              {/* Real TOTP Two-Factor Authentication */}
+              <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="flex items-center gap-1.5 font-semibold text-slate-100">
+                      <ShieldCheck className="h-4 w-4 text-violet-400" />
+                      Two-Factor Authentication (TOTP)
+                    </p>
+                    <p className="mt-0.5 text-slate-400">
+                      Protect sign-ins with an authenticator app (Google Authenticator, 1Password, Authy) and backup codes.
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${
+                      user?.twoFactorEnabled
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border-slate-700 bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {user?.twoFactorEnabled ? "Enabled" : "Disabled"}
+                  </span>
+                </div>
+
+                {twoFaError && (
+                  <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+                    {twoFaError}
+                  </p>
+                )}
+                {twoFaNotice && (
+                  <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+                    {twoFaNotice}
+                  </p>
+                )}
+
+                {backupCodes.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+                    <p className="font-semibold text-amber-300">
+                      Save your one-time recovery backup codes now:
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-slate-100 sm:grid-cols-4">
+                      {backupCodes.map((code) => (
+                        <code
+                          key={code}
+                          className="rounded border border-amber-500/20 bg-slate-950 px-2 py-1 text-center"
+                        >
+                          {code}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!user?.twoFactorEnabled ? (
+                  twoFaSetup ? (
+                    <form onSubmit={handleEnableTwoFactor} className="space-y-3 border-t border-slate-800 pt-3">
+                      <div className="flex flex-wrap items-center gap-4">
+                        {twoFaSetup.qrDataUrl && (
+                          <img
+                            src={twoFaSetup.qrDataUrl}
+                            alt="2FA QR Code"
+                            className="h-36 w-36 rounded-xl border border-slate-700 bg-white p-1.5"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <p className="text-slate-300">
+                            Scan this QR code in your authenticator app or enter the secret manually:
+                          </p>
+                          <code className="block break-all rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-violet-300">
+                            {twoFaSetup.secret}
+                          </code>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          required
+                          value={twoFaCode}
+                          onChange={(e) => setTwoFaCode(e.target.value)}
+                          placeholder="6-digit code"
+                          maxLength={8}
+                          className="w-40 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={twoFaBusy}
+                          className="rounded-xl bg-violet-600 px-4 py-2 font-semibold text-white hover:bg-violet-500 disabled:opacity-60"
+                        >
+                          {twoFaBusy ? "Verifying..." : "Verify & Enable"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTwoFaSetup(null);
+                            setTwoFaCode("");
+                          }}
+                          className="px-3 py-2 text-slate-400 hover:text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={twoFaBusy}
+                      onClick={handleSetupTwoFactor}
+                      className="btn-light rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+                    >
+                      {twoFaBusy ? "Preparing..." : "Set up TOTP 2FA"}
+                    </button>
+                  )
+                ) : (
+                  <form onSubmit={handleDisableTwoFactor} className="space-y-3 border-t border-slate-800 pt-3">
+                    <p className="text-slate-400">
+                      To disable 2FA, confirm with your authenticator / backup code or your account password.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={twoFaDisableCode}
+                        onChange={(e) => setTwoFaDisableCode(e.target.value)}
+                        placeholder="6-digit or backup code"
+                        className="w-48 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                      />
+                      <input
+                        type="password"
+                        value={twoFaDisablePassword}
+                        onChange={(e) => setTwoFaDisablePassword(e.target.value)}
+                        placeholder="Or password"
+                        className="w-48 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-violet-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={twoFaBusy || (!twoFaDisableCode && !twoFaDisablePassword)}
+                        className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        {twoFaBusy ? "Disabling..." : "Disable 2FA"}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             </div>
           )}
@@ -743,23 +1021,52 @@ export default function SettingsPage({
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    required
-                    value={tokenName}
-                    onChange={(e) => setTokenName(e.target.value)}
-                    placeholder="Token label (e.g., Windows Laptop CLI)"
-                    className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-violet-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={creatingToken}
-                    className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-60"
-                  >
-                    <Plus className="h-4 w-4" />
-                    {creatingToken ? "Generating..." : "Generate token"}
-                  </button>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={tokenName}
+                      onChange={(e) => setTokenName(e.target.value)}
+                      placeholder="Token label (e.g., Windows Laptop CLI)"
+                      className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-violet-500"
+                    />
+                    <select
+                      aria-label="Token expiration"
+                      value={tokenExpiry}
+                      onChange={(e) => setTokenExpiry(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-200 outline-none focus:border-violet-500"
+                    >
+                      <option value="7" className="bg-slate-900">Expires in 7 days</option>
+                      <option value="30" className="bg-slate-900">Expires in 30 days</option>
+                      <option value="90" className="bg-slate-900">Expires in 90 days</option>
+                      <option value="365" className="bg-slate-900">Expires in 1 year</option>
+                      <option value="never" className="bg-slate-900">No expiration</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={creatingToken}
+                      className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-60"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {creatingToken ? "Generating..." : "Generate token"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                    <span className="font-semibold text-slate-400">Scopes:</span>
+                    {["repo:read", "repo:write", "admin:org", "workflow"].map((scope) => (
+                      <label key={scope} className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={tokenScopes.includes(scope)}
+                          onChange={() => toggleTokenScope(scope)}
+                          className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                        />
+                        {scope}
+                      </label>
+                    ))}
+                  </div>
                 </div>
               </form>
 
@@ -778,15 +1085,34 @@ export default function SettingsPage({
                         key={t.id}
                         className="flex flex-wrap items-center justify-between gap-3 py-3"
                       >
-                        <div>
-                          <p className="text-xs font-semibold text-slate-100">
-                            {t.name}
-                          </p>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs font-semibold text-slate-100">
+                              {t.name}
+                            </p>
+                            {t.prefix && (
+                              <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                                {t.prefix}...
+                              </code>
+                            )}
+                            {(t.scopes || []).map((scope) => (
+                              <span
+                                key={scope}
+                                className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[9px] text-sky-300"
+                              >
+                                {scope}
+                              </span>
+                            ))}
+                          </div>
                           <p className="text-[11px] text-slate-400">
                             Created{" "}
                             {t.createdAt
                               ? new Date(t.createdAt).toLocaleDateString()
                               : "—"}
+                            {" · "}
+                            {t.expiresAt
+                              ? `Expires ${new Date(t.expiresAt).toLocaleDateString()}`
+                              : "No expiration"}
                             {" · "}
                             {t.lastUsedAt
                               ? `Last used ${new Date(

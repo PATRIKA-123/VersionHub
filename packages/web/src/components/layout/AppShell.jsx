@@ -7,6 +7,7 @@ import {
   CircleDot,
   MessageSquare,
   Compass,
+  Building2,
   UserRound,
   KeyRound,
   Settings,
@@ -20,6 +21,7 @@ import {
   Menu,
   X,
   CheckCheck,
+  MailWarning,
 } from "lucide-react";
 import { Avatar } from "../ui/DesignSystem";
 import { authApi, workspaceApi } from "../../lib/api";
@@ -27,10 +29,12 @@ import { authApi, workspaceApi } from "../../lib/api";
 const PRIMARY_NAV = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, path: "/dashboard" },
   { id: "repositories", label: "Repositories", icon: FolderGit2, path: "/repositories" },
+  { id: "orgs", label: "Organizations", icon: Building2, path: "/orgs" },
   { id: "pulls", label: "Pull Requests", icon: GitPullRequest, path: "/pull-requests", badge: "PRs" },
   { id: "issues", label: "Issues", icon: CircleDot, path: "/issues" },
   { id: "discussions", label: "Discussions", icon: MessageSquare, path: "/discussions" },
   { id: "explore", label: "Explore", icon: Compass, path: "/explore" },
+  { id: "search", label: "Code Search", icon: Search, path: "/search" },
 ];
 
 const ACCOUNT_NAV = [
@@ -60,10 +64,12 @@ export default function AppShell({ user, repositories = [], onLogout }) {
     const p = location.pathname;
     if (p === "/dashboard") return "dashboard";
     if (p === "/repositories" || p === "/new") return "repositories";
+    if (p.startsWith("/orgs")) return "orgs";
     if (p === "/pull-requests") return "pulls";
     if (p === "/issues") return "issues";
     if (p === "/discussions") return "discussions";
     if (p === "/explore") return "explore";
+    if (p === "/search") return "search";
     if (p === "/tokens") return "tokens";
     if (p === "/settings") return "settings";
     if (p === "/profile" || (username && p === `/${username}`)) return "profile";
@@ -80,6 +86,9 @@ export default function AppShell({ user, repositories = [], onLogout }) {
     if (p === "/issues") return ["VersionHub", "Issues"];
     if (p === "/discussions") return ["VersionHub", "Discussions"];
     if (p === "/explore") return ["VersionHub", "Explore"];
+    if (p === "/search") return ["VersionHub", "Search"];
+    if (p === "/orgs") return ["VersionHub", "Organizations"];
+    if (p.startsWith("/orgs/") && params.slug) return ["Organizations", params.slug];
     if (p === "/tokens") return ["VersionHub", "Access Tokens"];
     if (p === "/settings") return ["VersionHub", "Settings"];
     if (p === "/profile") return ["VersionHub", username || "Profile"];
@@ -101,6 +110,8 @@ export default function AppShell({ user, repositories = [], onLogout }) {
       { label: "Pull Requests", kind: "Collab", path: "/pull-requests" },
       { label: "Issues Tracker", kind: "Collab", path: "/issues" },
       { label: "Discussions", kind: "Collab", path: "/discussions" },
+      { label: "Organizations & Teams", kind: "Page", path: "/orgs" },
+      { label: "Full-Text Code Search", kind: "Search", path: "/search" },
       { label: "Explore Community", kind: "Discover", path: "/explore" },
       {
         label: "Developer Profile",
@@ -111,7 +122,7 @@ export default function AppShell({ user, repositories = [], onLogout }) {
       { label: "Account Settings", kind: "Settings", path: "/settings" },
     ];
     const repoItems = repositories.map((r) => {
-      const ownerName = r.owner?.username || username;
+      const ownerName = r.org?.slug || r.owner?.username || username;
       return {
         label: `${ownerName}/${r.slug}`,
         kind: "Repository",
@@ -522,6 +533,21 @@ export default function AppShell({ user, repositories = [], onLogout }) {
         </header>
 
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6">
+          {user && !user.emailVerifiedAt && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              <span className="inline-flex items-center gap-2">
+                <MailWarning className="h-4 w-4 shrink-0 text-amber-400" />
+                Your email address ({user.email}) is not verified yet.
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate("/settings")}
+                className="font-semibold text-amber-300 underline hover:text-white"
+              >
+                Verify in Settings
+              </button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>
@@ -539,16 +565,34 @@ export default function AppShell({ user, repositories = [], onLogout }) {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1322] shadow-2xl"
           >
-            <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const q = query.trim();
+                if (!q) return;
+                navigate(`/search?q=${encodeURIComponent(q)}`);
+                setCmdOpen(false);
+                setQuery("");
+              }}
+              className="flex items-center gap-3 border-b border-slate-800 px-4 py-3"
+            >
               <Search className="h-4 w-4 text-violet-400" />
               <input
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Jump to repositories, pull requests, issues, or settings..."
+                placeholder="Search code, repos, PRs or jump anywhere... (Enter to search)"
                 className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none"
               />
-            </div>
+              {query.trim() && (
+                <button
+                  type="submit"
+                  className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500"
+                >
+                  Search
+                </button>
+              )}
+            </form>
             <div className="max-h-72 space-y-1 overflow-y-auto p-2 text-xs text-slate-300">
               {quickJumps.length === 0 ? (
                 <p className="px-2.5 py-4 text-center text-slate-500">

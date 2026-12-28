@@ -689,7 +689,8 @@ export async function runGitFsck(repoDir) {
 }
 
 export async function syncGitRepoToDb(prisma, repository, actorUserId) {
-  const repoDir = getGitRepoPath(repository.owner.username, repository.slug);
+  const ns = repository.org?.slug || repository.owner.username;
+  const repoDir = getGitRepoPath(ns, repository.slug);
   if (!repoDir || !fs.existsSync(path.join(repoDir, "HEAD"))) {
     return { branches: [], syncedCommits: 0 };
   }

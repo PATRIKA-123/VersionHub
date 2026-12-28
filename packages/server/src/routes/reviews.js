@@ -38,6 +38,7 @@ const reviewInclude = {
       name: true,
       slug: true,
       owner: { select: { id: true, username: true, displayName: true } },
+      org: { select: { slug: true, name: true } },
     },
   },
   decisions: {
@@ -121,7 +122,7 @@ function summarizeDecisions(decisions = []) {
 }
 
 async function resolvePrHeadRef(targetRepo, review) {
-  const targetOwner = targetRepo.owner.username;
+  const targetOwner = targetRepo.org?.slug || targetRepo.owner.username;
   const targetSlug = targetRepo.slug;
   const targetGitDir = getGitRepoPath(targetOwner, targetSlug);
   const isCrossFork =
@@ -136,7 +137,7 @@ async function resolvePrHeadRef(targetRepo, review) {
     };
   }
 
-  const sourceOwner = review.sourceRepo.owner.username;
+  const sourceOwner = review.sourceRepo.org?.slug || review.sourceRepo.owner.username;
   const sourceSlug = review.sourceRepo.slug;
   if (!hasGitRepo(sourceOwner, sourceSlug)) {
     return { headRef: null, tempRef: null, gitDir: targetGitDir, isCrossFork: true };
@@ -215,20 +216,25 @@ router.post(
       }
 
       let sourceRepo = req.repo;
+      const targetNs = req.repo.org?.slug || req.repo.owner.username;
       const isCrossForkRequest =
         sourceRepoOwner &&
         sourceRepoSlug &&
-        (sourceRepoOwner.toLowerCase() !== req.repo.owner.username.toLowerCase() ||
+        (sourceRepoOwner.toLowerCase() !== targetNs.toLowerCase() ||
           sourceRepoSlug.toLowerCase() !== req.repo.slug.toLowerCase());
 
       if (isCrossForkRequest) {
         sourceRepo = await prisma.repository.findFirst({
           where: {
             slug: { equals: sourceRepoSlug, mode: "insensitive" },
-            owner: { username: { equals: sourceRepoOwner, mode: "insensitive" } },
+            OR: [
+              { orgId: null, owner: { username: { equals: sourceRepoOwner, mode: "insensitive" } } },
+              { org: { slug: { equals: sourceRepoOwner, mode: "insensitive" } } },
+            ],
           },
           include: {
             owner: { select: { id: true, username: true, displayName: true } },
+            org: { select: { slug: true, members: { where: { userId: req.user.id }, select: { role: true } } } },
             collaborators: { where: { userId: req.user.id }, select: { role: true } },
           },
         });
@@ -238,7 +244,8 @@ router.post(
         const canReadSource =
           sourceRepo.isPublic ||
           sourceRepo.ownerId === req.user.id ||
-          sourceRepo.collaborators.length > 0;
+          sourceRepo.collaborators.length > 0 ||
+          Boolean(sourceRepo.org?.members?.length);
         if (!canReadSource) {
           return res.status(403).json({ error: "Access denied to source fork repository" });
         }
@@ -282,8 +289,16 @@ router.post(
         });
       });
 
-      emitRepoEvent(req.repo.owner.username, req.repo.slug, "review:created", {
+      emitRepoEvent(targetNs, req.repo.slug, "review:created", {
         review: { ...review, ...summarizeDecisions(review.decisions) },
+      });
+      dispatchRepoWebhooks(req.repo.id, "review.opened", {
+        repository: `${targetNs}/${req.repo.slug}`,
+        reviewNumber: review.number,
+        title: review.title,
+        author: req.user.username,
+        sourceBranch: review.sourceBranch,
+        targetBranch: review.targetBranch,
       });
 
       return res.status(201).json({ review });
@@ -311,7 +326,7 @@ router.get(
         return res.status(404).json({ error: "Review not found" });
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
       let commits = [];
       let diffs = [];
@@ -601,7 +616,7 @@ router.patch(
       emitReviewEvent(req.repo.id, review.number, "review:status", {
         review: updated,
       });
-      emitRepoEvent(req.repo.owner.username, req.repo.slug, "review:updated", {
+      emitRepoEvent(req.repo.org?.slug || req.repo.owner.username, req.repo.slug, "review:updated", {
         review: updated,
       });
 
@@ -665,7 +680,7 @@ router.post(
         }
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
       let mergeResult = {
         mergeCommitHash: null,

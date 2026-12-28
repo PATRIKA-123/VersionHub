@@ -45,9 +45,10 @@ router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async
       return res.status(400).json({ error: "objects must be an array" });
     }
 
+    const ns = req.repo.org?.slug || req.repo.owner.username;
     const repoDir =
-      getExistingRepoDir(req.repo.owner.username, req.repo.slug) ||
-      resolveSafeRepoPath(req.repo.owner.username, req.repo.slug);
+      getExistingRepoDir(ns, req.repo.slug) ||
+      resolveSafeRepoPath(ns, req.repo.slug);
     if (!repoDir) {
       return res.status(400).json({ error: "Invalid repository path" });
     }
@@ -93,9 +94,9 @@ router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async
       });
     }
 
-    emitRepoEvent(req.repo.owner.username, req.repo.slug, "repo:push", {
+    emitRepoEvent(ns, req.repo.slug, "repo:push", {
       repoId: req.repo.id,
-      owner: req.repo.owner.username,
+      owner: ns,
       repo: req.repo.slug,
       actor: req.user.username,
       branch: cleanBranch,
@@ -127,7 +128,8 @@ router.get(
         return res.status(400).json({ error: "Invalid branch name" });
       }
 
-      const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
+      const ns = req.repo.org?.slug || req.repo.owner.username;
+      const repoDir = getExistingRepoDir(ns, req.repo.slug);
       const commitHash = repoDir ? readBranchCommit(repoDir, branch) : null;
       if (!commitHash) {
         return res.status(404).json({ error: `Branch '${branch}' not found` });
@@ -168,7 +170,7 @@ router.get(
         return res.status(400).json({ error: "Invalid branch name" });
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
 
       if (hasGitRepo(ownerUsername, slug)) {
@@ -227,7 +229,7 @@ router.get(
         return res.status(400).json({ error: "Invalid object hash" });
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
 
       if (hasGitRepo(ownerUsername, slug)) {
@@ -263,7 +265,7 @@ router.get(
   requireRepoAccess("READ"),
   async (req, res) => {
     try {
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
 
       if (hasGitRepo(ownerUsername, slug)) {

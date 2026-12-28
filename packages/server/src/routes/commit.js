@@ -34,7 +34,7 @@ router.get(
         return res.status(400).json({ error: "Invalid branch name" });
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
 
       if (hasGitRepo(ownerUsername, slug)) {
@@ -103,7 +103,7 @@ router.get(
         return res.status(400).json({ error: "Invalid commit hash" });
       }
 
-      const ownerUsername = req.repo.owner.username;
+      const ownerUsername = req.repo.org?.slug || req.repo.owner.username;
       const slug = req.repo.slug;
 
       const existingComments = await prisma.commitComment.findMany({
@@ -282,6 +282,7 @@ router.get("/users/:username/repos", optionalAuth, async (req, res) => {
       orderBy: { createdAt: "desc" },
       include: {
         owner: { select: publicProfileSelect },
+        org: { select: { id: true, name: true, slug: true } },
         forkedFrom: {
           select: {
             id: true,

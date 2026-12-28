@@ -12,13 +12,13 @@ export default function EmailActionPage({ mode = "verify", onUserUpdate }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [state, setState] = useState({ status: mode === "verify" ? "working" : "idle", message: "" });
+  const effectiveState =
+    mode === "verify" && !token
+      ? { status: "error", message: "Missing verification token." }
+      : state;
 
   useEffect(() => {
-    if (mode !== "verify") return;
-    if (!token) {
-      setState({ status: "error", message: "Missing verification token." });
-      return;
-    }
+    if (mode !== "verify" || !token) return;
     let active = true;
     authApi
       .confirmVerificationEmail(token)
@@ -82,17 +82,17 @@ export default function EmailActionPage({ mode = "verify", onUserUpdate }) {
           {mode === "verify" ? "Email verification" : "Choose a new password"}
         </h1>
 
-        {state.status === "working" && (
+        {effectiveState.status === "working" && (
           <p className="text-xs text-slate-400">
             {mode === "verify" ? "Confirming your token..." : "Updating your password..."}
           </p>
         )}
 
-        {state.status === "success" && (
+        {effectiveState.status === "success" && (
           <div className="space-y-4">
             <div className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>{state.message}</span>
+              <span>{effectiveState.message}</span>
             </div>
             <Link
               to={mode === "verify" ? "/dashboard" : "/login"}
@@ -104,11 +104,11 @@ export default function EmailActionPage({ mode = "verify", onUserUpdate }) {
           </div>
         )}
 
-        {state.status === "error" && (
+        {effectiveState.status === "error" && (
           <div className="space-y-3">
             <div className="flex items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{state.message}</span>
+              <span>{effectiveState.message}</span>
             </div>
             <Link to="/login" className="text-xs font-medium text-violet-400 hover:underline">
               Back to sign in
@@ -116,7 +116,7 @@ export default function EmailActionPage({ mode = "verify", onUserUpdate }) {
           </div>
         )}
 
-        {mode === "reset" && state.status !== "success" && (
+        {mode === "reset" && effectiveState.status !== "success" && (
           <form onSubmit={handleReset} className="space-y-3 text-left">
             <input
               type="password"

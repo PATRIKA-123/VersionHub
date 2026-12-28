@@ -179,8 +179,9 @@ router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async 
       include: repoInclude,
     });
 
+    const sourceNs = sourceRepo.org?.slug || sourceRepo.owner.username;
     await forkBareGitRepo(
-      sourceRepo.owner.username,
+      sourceNs,
       sourceRepo.slug,
       req.user.username,
       desiredSlug,
@@ -196,7 +197,7 @@ router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async 
       });
     }
 
-    emitRepoEvent(sourceRepo.owner.username, sourceRepo.slug, "fork:created", {
+    emitRepoEvent(sourceNs, sourceRepo.slug, "fork:created", {
       forkId: fork.id,
       owner: req.user.username,
       slug: desiredSlug,
@@ -246,12 +247,13 @@ router.get(
       if (!isValidBranchName(branch)) {
         return res.status(400).json({ error: "Invalid branch name" });
       }
-      if (!hasGitRepo(req.repo.owner.username, req.repo.slug)) {
+      const ns = req.repo.org?.slug || req.repo.owner.username;
+      if (!hasGitRepo(ns, req.repo.slug)) {
         return res.status(404).json({ error: "Archive download requires a Git repository push" });
       }
 
       const format = req.query.format === "tar.gz" ? "tar.gz" : "zip";
-      const gitDir = getGitRepoPath(req.repo.owner.username, req.repo.slug);
+      const gitDir = getGitRepoPath(ns, req.repo.slug);
       const filename = `${req.repo.slug}-${branch.replace(/\//g, "-")}.${format}`;
 
       res.setHeader(
@@ -277,10 +279,10 @@ router.get(
   }
 );
 
-// PATCH /api/repos/:owner/:repo — update settings (owner only)
+// PATCH /api/repos/:owner/:repo — update settings (owner/org admin)
 router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
   try {
-    if (req.repo.ownerId !== req.user.id) {
+    if (req.repoRole !== "OWNER") {
       return res.status(403).json({ error: "Only the repository owner can update settings" });
     }
 
@@ -304,7 +306,7 @@ router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (re
     }
 
     const oldSlug = req.repo.slug;
-    const ownerUsername = req.repo.owner.username;
+    const ns = req.repo.org?.slug || req.repo.owner.username;
 
     const updated = await prisma.repository.update({
       where: { id: req.repo.id },
@@ -313,20 +315,20 @@ router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (re
     });
 
     if (data.slug && data.slug !== oldSlug) {
-      const oldGit = getGitRepoPath(ownerUsername, oldSlug);
-      const newGit = getGitRepoPath(ownerUsername, data.slug);
+      const oldGit = getGitRepoPath(ns, oldSlug);
+      const newGit = getGitRepoPath(ns, data.slug);
       if (oldGit && newGit && fs.existsSync(oldGit) && !fs.existsSync(newGit)) {
         fs.renameSync(oldGit, newGit);
       }
-      const oldDir = getExistingRepoDir(ownerUsername, oldSlug);
-      const newDir = resolveSafeRepoPath(ownerUsername, data.slug);
+      const oldDir = getExistingRepoDir(ns, oldSlug);
+      const newDir = resolveSafeRepoPath(ns, data.slug);
       if (oldDir && newDir && fs.existsSync(oldDir) && !fs.existsSync(newDir)) {
         fs.renameSync(oldDir, newDir);
       }
     }
 
-    if (data.defaultBranch && hasGitRepo(ownerUsername, updated.slug)) {
-      await setGitHeadBranch(getGitRepoPath(ownerUsername, updated.slug), data.defaultBranch);
+    if (data.defaultBranch && hasGitRepo(ns, updated.slug)) {
+      await setGitHeadBranch(getGitRepoPath(ns, updated.slug), data.defaultBranch);
     }
 
     return res.json({ repo: updated });
@@ -339,22 +341,22 @@ router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (re
   }
 });
 
-// DELETE /api/repos/:owner/:repo — delete repo & storage folders (owner only)
+// DELETE /api/repos/:owner/:repo — delete repo & storage folders (owner/org admin)
 router.delete("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
   try {
-    if (req.repo.ownerId !== req.user.id) {
+    if (req.repoRole !== "OWNER") {
       return res.status(403).json({ error: "Only the repository owner can delete this repository" });
     }
 
-    const ownerUsername = req.repo.owner.username;
+    const ns = req.repo.org?.slug || req.repo.owner.username;
     const slug = req.repo.slug;
 
     await prisma.repository.delete({ where: { id: req.repo.id } });
 
     const candidates = [
-      getGitRepoPath(ownerUsername, slug),
-      getExistingRepoDir(ownerUsername, slug),
-      resolveSafeRepoPath(ownerUsername, `${slug}.git`),
+      getGitRepoPath(ns, slug),
+      getExistingRepoDir(ns, slug),
+      resolveSafeRepoPath(ns, `${slug}.git`),
     ].filter(Boolean);
 
     for (const dir of candidates) {
@@ -363,7 +365,7 @@ router.delete("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (r
       }
     }
 
-    return res.json({ message: `Deleted ${ownerUsername}/${slug}` });
+    return res.json({ message: `Deleted ${ns}/${slug}` });
   } catch (err) {
     console.error("Delete repo error:", err);
     return res.status(500).json({ error: "Failed to delete repository" });
@@ -378,11 +380,11 @@ router.get("/:owner/:repo/branches", optionalAuth, requireRepoAccess("READ"), as
       orderBy: { name: "asc" },
     });
 
-    const ownerUsername = req.repo.owner.username;
+    const ns = req.repo.org?.slug || req.repo.owner.username;
     const slug = req.repo.slug;
-    const diskBranches = hasGitRepo(ownerUsername, slug)
-      ? await listGitBranches(getGitRepoPath(ownerUsername, slug))
-      : listDiskBranches(getExistingRepoDir(ownerUsername, slug) || "");
+    const diskBranches = hasGitRepo(ns, slug)
+      ? await listGitBranches(getGitRepoPath(ns, slug))
+      : listDiskBranches(getExistingRepoDir(ns, slug) || "");
 
     const byName = new Map();
     for (const b of dbBranches) {
@@ -417,12 +419,12 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
     const sourceBranch =
       String(req.body.fromBranch ?? req.body.from ?? "").trim() || req.repo.defaultBranch;
 
-    const ownerUsername = req.repo.owner.username;
+    const ns = req.repo.org?.slug || req.repo.owner.username;
     const slug = req.repo.slug;
     let baseCommitHash = null;
 
-    if (hasGitRepo(ownerUsername, slug)) {
-      const gitDir = getGitRepoPath(ownerUsername, slug);
+    if (hasGitRepo(ns, slug)) {
+      const gitDir = getGitRepoPath(ns, slug);
       try {
         const created = await createGitBranch(gitDir, rawName, sourceBranch);
         baseCommitHash = created.commitHash;
@@ -432,13 +434,13 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
     }
 
     if (!baseCommitHash) {
-      const repoDir = getExistingRepoDir(ownerUsername, slug);
+      const repoDir = getExistingRepoDir(ns, slug);
       const baseDb = await prisma.branch.findFirst({
         where: { repoId: req.repo.id, name: sourceBranch },
       });
       baseCommitHash =
         baseDb?.commitHash || (repoDir ? readBranchCommit(repoDir, sourceBranch) : null);
-      if (repoDir && baseCommitHash && !hasGitRepo(ownerUsername, slug)) {
+      if (repoDir && baseCommitHash && !hasGitRepo(ns, slug)) {
         writeBranchCommit(repoDir, rawName, baseCommitHash);
       }
     }
@@ -451,7 +453,7 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
       },
     });
 
-    emitRepoEvent(ownerUsername, slug, "branch:created", { branch });
+    emitRepoEvent(ns, slug, "branch:created", { branch });
 
     return res.status(201).json({ branch });
   } catch (err) {
@@ -492,7 +494,7 @@ router.post(
   requireRepoAccess("WRITE"),
   async (req, res) => {
     try {
-      if (req.repo.ownerId !== req.user.id) {
+      if (req.repoRole !== "OWNER") {
         return res.status(403).json({ error: "Only the owner can manage collaborators" });
       }
 
@@ -535,7 +537,7 @@ router.delete(
   requireRepoAccess("WRITE"),
   async (req, res) => {
     try {
-      if (req.repo.ownerId !== req.user.id) {
+      if (req.repoRole !== "OWNER") {
         return res.status(403).json({ error: "Only the owner can remove collaborators" });
       }
 

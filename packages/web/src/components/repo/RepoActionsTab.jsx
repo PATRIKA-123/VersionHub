@@ -49,8 +49,31 @@ export default function RepoActionsTab() {
   }, [owner, repo]);
 
   useEffect(() => {
-    loadRuns();
-  }, [loadRuns]);
+    let active = true;
+    repoApi
+      .runs(owner, repo)
+      .then(({ data }) => {
+        if (!active) return;
+        const list = data?.runs ?? [];
+        setRuns(list);
+        setStatuses(data?.statuses ?? []);
+        if (list.length > 0) {
+          setSelectedRun((prev) =>
+            prev ? list.find((r) => r.id === prev.id) || list[0] : list[0]
+          );
+        }
+        setError("");
+      })
+      .catch((err) => {
+        if (active) setError(err.response?.data?.error || "Failed to load CI runs.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner, repo]);
 
   useEffect(() => {
     const socket = getSocket();

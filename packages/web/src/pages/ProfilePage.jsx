@@ -17,12 +17,10 @@ import {
   Box,
   Layers,
   Activity,
-  Users,
 } from "lucide-react";
 import ContributionGraph from "../components/profile/ContributionGraph";
 import Avatar3DPicker from "../components/profile/Avatar3DPicker";
 import { authApi, userApi, workspaceApi } from "../lib/api";
-import { MOCK_TECH_STACK } from "../lib/mockData";
 
 function AnimatedAvatar({ avatarUrl, name, username, onCustomize, canEdit }) {
   const initials = (name || username || "VH")
@@ -110,6 +108,8 @@ export default function ProfilePage({
   const [savingAvatar, setSavingAvatar] = useState(false);
   const [avatarNotice, setAvatarNotice] = useState("");
   const [activity, setActivity] = useState([]);
+  const [newTechTag, setNewTechTag] = useState("");
+  const [savingTech, setSavingTech] = useState(false);
 
   useEffect(() => {
     if (!isOwnProfile) return;
@@ -244,6 +244,36 @@ export default function ProfilePage({
     }
   };
 
+  const handleUpdateTechStack = async (nextStack) => {
+    setSavingTech(true);
+    try {
+      const { data } = await authApi.updateProfile({ techStack: nextStack });
+      if (data?.user) onUserUpdate?.(data.user);
+    } catch {
+      // keep silent; UI shows current persisted state
+    } finally {
+      setSavingTech(false);
+    }
+  };
+
+  const handleAddTechTag = async (e) => {
+    e.preventDefault();
+    const tag = newTechTag.trim();
+    if (!tag) return;
+    const current = Array.isArray(user?.techStack) ? user.techStack : [];
+    if (current.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+      setNewTechTag("");
+      return;
+    }
+    setNewTechTag("");
+    await handleUpdateTechStack([...current, tag].slice(0, 20));
+  };
+
+  const handleRemoveTechTag = async (tag) => {
+    const current = Array.isArray(user?.techStack) ? user.techStack : [];
+    await handleUpdateTechStack(current.filter((t) => t !== tag));
+  };
+
   return (
     <div className="space-y-6">
       {profileState.error && profileState.username === targetUsername && (
@@ -362,11 +392,6 @@ export default function ProfilePage({
                 {loading ? 0 : profileState.totalCommits}
               </strong>{" "}
               Commits (1y)
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Users className="h-3.5 w-3.5 text-violet-400" />
-              <strong className="font-mono text-white">24</strong> Followers ·{" "}
-              <strong className="font-mono text-white">12</strong> Following
             </span>
           </div>
         </div>
@@ -609,19 +634,52 @@ export default function ProfilePage({
               <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Tech Stack
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {(displayUser?.techStack?.length
-                  ? displayUser.techStack
-                  : MOCK_TECH_STACK
-                ).map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-[10px] text-slate-300"
+              {(displayUser?.techStack?.length ?? 0) === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isOwnProfile
+                    ? "No technologies added yet."
+                    : "No technologies listed."}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {displayUser.techStack.map((tag) => (
+                    <span
+                      key={tag}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-[10px] text-slate-300"
+                    >
+                      {tag}
+                      {isOwnProfile && (
+                        <button
+                          type="button"
+                          disabled={savingTech}
+                          onClick={() => handleRemoveTechTag(tag)}
+                          className="text-slate-500 hover:text-rose-400"
+                          title={`Remove ${tag}`}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {isOwnProfile && (
+                <form onSubmit={handleAddTechTag} className="mt-3 flex gap-1.5">
+                  <input
+                    value={newTechTag}
+                    onChange={(e) => setNewTechTag(e.target.value)}
+                    placeholder="Add skill (e.g. Rust)"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingTech || !newTechTag.trim()}
+                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-violet-500 disabled:opacity-50"
                   >
-                    {tag}
-                  </span>
-                ))}
-              </div>
+                    Add
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </aside>

@@ -6,13 +6,17 @@ import { authApi, repoApi } from "./lib/api";
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
 const AuthPage = lazy(() => import("./pages/AuthPage"));
+const EmailActionPage = lazy(() => import("./pages/EmailActionPage"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const ExplorePage = lazy(() => import("./pages/ExplorePage"));
 const GlobalCollabPage = lazy(() => import("./pages/GlobalCollabPage"));
+const OrgsPage = lazy(() => import("./pages/OrgsPage"));
+const SearchPage = lazy(() => import("./pages/SearchPage"));
 const RepoLayout = lazy(() => import("./layouts/RepoLayout"));
 const RepoFilesPage = lazy(() => import("./pages/RepoFilesPage"));
+const LiveEditorPage = lazy(() => import("./pages/LiveEditorPage"));
 const RepoCommitsTab = lazy(() => import("./components/repo/RepoCommitsTab"));
 const CommitPage = lazy(() => import("./pages/CommitPage"));
 const RepoReviewsTab = lazy(() => import("./components/repo/RepoReviewsTab"));
@@ -20,6 +24,8 @@ const MergeRoomPage = lazy(() => import("./pages/MergeRoomPage"));
 const RepoIssuesTab = lazy(() => import("./components/repo/RepoIssuesTab"));
 const RepoDiscussionsTab = lazy(() => import("./components/repo/RepoDiscussionsTab"));
 const RepoBranchesTab = lazy(() => import("./components/repo/RepoBranchesTab"));
+const RepoActionsTab = lazy(() => import("./components/repo/RepoActionsTab"));
+const RepoWebhooksTab = lazy(() => import("./components/repo/RepoWebhooksTab"));
 const RepoIntegrityTab = lazy(() => import("./components/repo/RepoIntegrityTab"));
 const RepoMembersTab = lazy(() => import("./components/repo/RepoMembersTab"));
 const RepoSettingsTab = lazy(() => import("./components/repo/RepoSettingsTab"));
@@ -119,9 +125,10 @@ export default function App() {
     setRepositories((current) =>
       current.filter((item) => {
         if (repoId && item.id === repoId) return false;
+        const ns = item.org?.slug || item.owner?.username || "";
         return !(
           item.slug === slug &&
-          (item.owner?.username || "").toLowerCase() === owner.toLowerCase()
+          ns.toLowerCase() === owner.toLowerCase()
         );
       })
     );
@@ -161,6 +168,14 @@ export default function App() {
               onAuthenticated={handleAuthenticated}
             />
           }
+        />
+        <Route
+          path="/verify-email"
+          element={<EmailActionPage mode="verify" onUserUpdate={setUser} />}
+        />
+        <Route
+          path="/reset-password"
+          element={<EmailActionPage mode="reset" onUserUpdate={setUser} />}
         />
         <Route path="/auth" element={<Navigate to="/login" replace />} />
 
@@ -218,6 +233,15 @@ export default function App() {
             element={<GlobalCollabPage mode="discussions" repositories={repositories} user={user} />}
           />
           <Route
+            path="/orgs"
+            element={
+              <OrgsPage
+                user={user}
+                onRepositoryCreated={handleRepositoryCreated}
+              />
+            }
+          />
+          <Route
             path="/settings"
             element={
               <SettingsPage
@@ -268,6 +292,16 @@ export default function App() {
             path="/explore"
             element={<ExplorePage mode="explore" repositories={repositories} />}
           />
+          <Route path="/search" element={<SearchPage />} />
+          <Route
+            path="/orgs/:slug"
+            element={
+              <OrgsPage
+                user={user}
+                onRepositoryCreated={handleRepositoryCreated}
+              />
+            }
+          />
           <Route
             path="/:owner/:repo"
             element={
@@ -282,6 +316,7 @@ export default function App() {
           >
             <Route index element={<RepoFilesPage />} />
             <Route path="files/*" element={<RepoFilesPage />} />
+            <Route path="edit/:branch/*" element={<LiveEditorPage />} />
             <Route path="commits" element={<RepoCommitsTab />} />
             <Route path="commit/:hash" element={<CommitPage user={user} />} />
             <Route path="reviews" element={<RepoReviewsTab />} />
@@ -289,6 +324,8 @@ export default function App() {
             <Route path="issues" element={<RepoIssuesTab />} />
             <Route path="discussions" element={<RepoDiscussionsTab />} />
             <Route path="branches" element={<RepoBranchesTab />} />
+            <Route path="actions" element={<RepoActionsTab />} />
+            <Route path="webhooks" element={<RepoWebhooksTab />} />
             <Route path="integrity" element={<RepoIntegrityTab />} />
             <Route path="members" element={<RepoMembersTab />} />
             <Route path="settings" element={<RepoSettingsTab />} />

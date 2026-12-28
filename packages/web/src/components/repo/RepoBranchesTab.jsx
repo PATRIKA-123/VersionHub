@@ -1,13 +1,17 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useOutletContext, useParams } from "react-router-dom";
-import { GitBranch, Plus, AlertCircle } from "lucide-react";
+import { GitBranch, Plus, AlertCircle, ShieldCheck, Trash2 } from "lucide-react";
 import { repoApi } from "../../lib/api";
 import { HashChip } from "../ui/DesignSystem";
 
 export default function RepoBranchesTab() {
   const { owner = "", repo = "" } = useParams();
-  const { repository = null, branches = [], refreshRepo } =
-    useOutletContext() || {};
+  const {
+    repository = null,
+    branches = [],
+    isOwner = false,
+    refreshRepo,
+  } = useOutletContext() || {};
 
   const [name, setName] = useState("");
   const [fromBranch, setFromBranch] = useState(
@@ -15,6 +19,31 @@ export default function RepoBranchesTab() {
   );
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+
+  // Branch protection rules
+  const [rules, setRules] = useState([]);
+  const [ruleForm, setRuleForm] = useState({
+    pattern: repository?.defaultBranch || "main",
+    requirePr: true,
+    requiredApprovals: 1,
+    requireStatusChecks: false,
+    requiredCheckContexts: "versionhub/ci",
+    allowForcePush: false,
+    allowDeletion: false,
+  });
+  const [savingRule, setSavingRule] = useState(false);
+  const [ruleError, setRuleError] = useState("");
+
+  const loadRules = useCallback(() => {
+    repoApi
+      .protections(owner, repo)
+      .then((res) => setRules(res.data?.rules ?? []))
+      .catch(() => {});
+  }, [owner, repo]);
+
+  useEffect(() => {
+    loadRules();
+  }, [loadRules]);
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -33,6 +62,41 @@ export default function RepoBranchesTab() {
       setError(err.response?.data?.error || "Failed to create branch.");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSaveRule = async (e) => {
+    e.preventDefault();
+    if (!ruleForm.pattern.trim()) return;
+    setSavingRule(true);
+    setRuleError("");
+    try {
+      await repoApi.saveProtection(owner, repo, {
+        ...ruleForm,
+        pattern: ruleForm.pattern.trim(),
+        requiredApprovals: Number(ruleForm.requiredApprovals) || 0,
+        requiredCheckContexts: ruleForm.requiredCheckContexts
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      loadRules();
+    } catch (err) {
+      setRuleError(
+        err.response?.data?.error || "Failed to save branch protection rule."
+      );
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId) => {
+    setRuleError("");
+    try {
+      await repoApi.deleteProtection(owner, repo, ruleId);
+      loadRules();
+    } catch (err) {
+      setRuleError(err.response?.data?.error || "Failed to delete rule.");
     }
   };
 
@@ -129,6 +193,198 @@ export default function RepoBranchesTab() {
           })}
         </div>
       )}
+
+      {/* Branch Protection Rules */}
+      <div className="glass-panel space-y-4 rounded-2xl p-5">
+        <div className="flex items-center gap-2.5 border-b border-slate-800/80 pb-3">
+          <ShieldCheck className="h-5 w-5 text-emerald-400" />
+          <div>
+            <h3 className="text-sm font-bold text-white">
+              Branch protection rules
+            </h3>
+            <p className="text-xs text-slate-400">
+              Enforced on Git pushes (<code className="font-mono">pre-receive</code>), live web commits, and PR merges.
+            </p>
+          </div>
+        </div>
+
+        {ruleError && (
+          <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {ruleError}
+          </p>
+        )}
+
+        {rules.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No branch protection rules configured yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-800/80">
+            {rules.map((rule) => (
+              <li
+                key={rule.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <p className="font-mono font-semibold text-violet-300">
+                    {rule.pattern}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    {rule.requirePr && (
+                      <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+                        Require PR
+                      </span>
+                    )}
+                    {rule.requiredApprovals > 0 && (
+                      <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                        {rule.requiredApprovals} approval(s)
+                      </span>
+                    )}
+                    {rule.requireStatusChecks && (
+                      <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-violet-300">
+                        Checks: {(rule.requiredCheckContexts || []).join(", ") || "any"}
+                      </span>
+                    )}
+                    {!rule.allowForcePush && (
+                      <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+                        Block force-push
+                      </span>
+                    )}
+                    {!rule.allowDeletion && (
+                      <span className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-rose-300">
+                        Block delete
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRule(rule.id)}
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                    title="Delete protection rule"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {isOwner && (
+          <form
+            onSubmit={handleSaveRule}
+            className="space-y-3 border-t border-slate-800/80 pt-4 text-xs"
+          >
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="font-semibold text-slate-300">
+                Branch pattern
+                <input
+                  value={ruleForm.pattern}
+                  onChange={(e) =>
+                    setRuleForm({ ...ruleForm, pattern: e.target.value })
+                  }
+                  placeholder="main or release/*"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                />
+              </label>
+              <label className="font-semibold text-slate-300">
+                Required approvals
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={ruleForm.requiredApprovals}
+                  onChange={(e) =>
+                    setRuleForm({ ...ruleForm, requiredApprovals: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-violet-500"
+                />
+              </label>
+              <label className="font-semibold text-slate-300">
+                Required status checks
+                <input
+                  value={ruleForm.requiredCheckContexts}
+                  onChange={(e) =>
+                    setRuleForm({
+                      ...ruleForm,
+                      requiredCheckContexts: e.target.value,
+                    })
+                  }
+                  placeholder="versionhub/ci"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-slate-300">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.requirePr}
+                  onChange={(e) =>
+                    setRuleForm({ ...ruleForm, requirePr: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                />
+                Require PR before push
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.requireStatusChecks}
+                  onChange={(e) =>
+                    setRuleForm({
+                      ...ruleForm,
+                      requireStatusChecks: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                />
+                Require status checks
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.allowForcePush}
+                  onChange={(e) =>
+                    setRuleForm({
+                      ...ruleForm,
+                      allowForcePush: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                />
+                Allow force push
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.allowDeletion}
+                  onChange={(e) =>
+                    setRuleForm({
+                      ...ruleForm,
+                      allowDeletion: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                />
+                Allow deletion
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingRule}
+              className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {savingRule ? "Saving rule..." : "Save protection rule"}
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

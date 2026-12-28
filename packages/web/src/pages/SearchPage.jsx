@@ -29,45 +29,56 @@ export default function SearchPage() {
   const initialType = params.get("type") || "all";
 
   const [input, setInput] = useState(initialQ);
-  const [results, setResults] = useState({
-    repos: [],
-    code: [],
-    issues: [],
-    prs: [],
-    commits: [],
-    users: [],
+  const searchKey = `${initialQ}::${initialType}`;
+  const [searchState, setSearchState] = useState({
+    key: "",
+    results: {
+      repos: [],
+      code: [],
+      issues: [],
+      prs: [],
+      commits: [],
+      users: [],
+    },
   });
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!initialQ.trim()) {
-      setResults({ repos: [], code: [], issues: [], prs: [], commits: [], users: [] });
-      return;
-    }
+    if (!initialQ.trim()) return;
     let active = true;
-    setLoading(true);
     searchApi
       .query(initialQ, initialType)
       .then(({ data }) => {
         if (active) {
-          setResults({
-            repos: data?.repos ?? [],
-            code: data?.code ?? [],
-            issues: data?.issues ?? [],
-            prs: data?.prs ?? [],
-            commits: data?.commits ?? [],
-            users: data?.users ?? [],
+          setSearchState({
+            key: searchKey,
+            results: {
+              repos: data?.repos ?? [],
+              code: data?.code ?? [],
+              issues: data?.issues ?? [],
+              prs: data?.prs ?? [],
+              commits: data?.commits ?? [],
+              users: data?.users ?? [],
+            },
           });
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
+      .catch(() => {
+        if (active) {
+          setSearchState({
+            key: searchKey,
+            results: { repos: [], code: [], issues: [], prs: [], commits: [], users: [] },
+          });
+        }
       });
     return () => {
       active = false;
     };
-  }, [initialQ, initialType]);
+  }, [initialQ, initialType, searchKey]);
+
+  const loading = Boolean(initialQ.trim()) && searchState.key !== searchKey;
+  const results = initialQ.trim()
+    ? searchState.results
+    : { repos: [], code: [], issues: [], prs: [], commits: [], users: [] };
 
   const submitSearch = (e) => {
     e.preventDefault();

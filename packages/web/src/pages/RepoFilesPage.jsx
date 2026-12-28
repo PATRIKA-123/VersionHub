@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useOutletContext, useParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import {
   Folder,
   FileCode2,
@@ -13,6 +13,8 @@ import {
   Plus,
   X,
   AlertCircle,
+  Pencil,
+  FilePlus2,
 } from "lucide-react";
 import { repoApi } from "../lib/api";
 
@@ -47,10 +49,12 @@ function formatAuthorName(author, fallback) {
 
 export default function RepoFilesPage() {
   const { owner = "", repo = "" } = useParams();
+  const navigate = useNavigate();
   const outletContext = useOutletContext() || {};
   const {
     repository = null,
     branches = [],
+    canWrite = false,
     cloneUrl = `${window.location.origin}/${owner}/${repo}.git`,
     pushTick = 0,
     refreshRepo,
@@ -82,6 +86,9 @@ export default function RepoFilesPage() {
   const [newBranchName, setNewBranchName] = useState("");
   const [creatingBranch, setCreatingBranch] = useState(false);
   const [branchError, setBranchError] = useState("");
+
+  const [showNewFileModal, setShowNewFileModal] = useState(false);
+  const [newFilePath, setNewFilePath] = useState("");
 
   const fetchKey = `${owner}/${repo}:${selectedBranch}:${pushTick}`;
   const loadingTree = treeState.key !== fetchKey && treeState.key === "";
@@ -248,15 +255,24 @@ export default function RepoFilesPage() {
     }
   };
 
+  const handleOpenNewFile = (e) => {
+    e.preventDefault();
+    const clean = newFilePath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+    if (!clean || clean.includes("..")) return;
+    setShowNewFileModal(false);
+    setNewFilePath("");
+    navigate(`/${owner}/${repo}/edit/${encodeURIComponent(selectedBranch)}/${clean}`);
+  };
+
   const lines = useMemo(() => blobContent.split("\n"), [blobContent]);
   const latestCommitHash = latestCommit?.hash || latestCommit?.oid || "";
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/80 bg-white/75 p-3.5 shadow-sm backdrop-blur-xl">
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700">
-            <GitBranch className="h-3.5 w-3.5 text-violet-600" />
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200">
+            <GitBranch className="h-3.5 w-3.5 text-violet-400" />
             <select
               value={selectedBranch}
               onChange={(e) => {
@@ -267,13 +283,13 @@ export default function RepoFilesPage() {
                 setPickedBranch(e.target.value);
               }}
               aria-label="Select branch"
-              className="bg-transparent font-mono text-xs text-slate-900 outline-none"
+              className="bg-transparent font-mono text-xs text-slate-100 outline-none"
             >
               {(branches.length > 0
                 ? branches
                 : [{ name: selectedBranch || "main" }]
               ).map((b) => (
-                <option key={b.name} value={b.name}>
+                <option key={b.name} value={b.name} className="bg-slate-900">
                   {b.name}
                 </option>
               ))}
@@ -290,15 +306,15 @@ export default function RepoFilesPage() {
               }}
               className={`rounded-lg px-2 py-1 font-mono transition ${
                 !currentPath && !selectedFile
-                  ? "bg-violet-50 font-semibold text-violet-700"
-                  : "text-slate-600 hover:bg-slate-100"
+                  ? "bg-violet-500/20 font-semibold text-violet-300"
+                  : "text-slate-400 hover:bg-slate-800"
               }`}
             >
               {repo}
             </button>
             {breadcrumbs.map((crumb) => (
               <span key={crumb.path} className="inline-flex items-center gap-1">
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-600" />
                 <button
                   type="button"
                   onClick={() => {
@@ -306,7 +322,7 @@ export default function RepoFilesPage() {
                     setSelectedFile(null);
                     setBlobError("");
                   }}
-                  className="rounded-lg px-1.5 py-1 font-mono text-slate-700 hover:bg-slate-100"
+                  className="rounded-lg px-1.5 py-1 font-mono text-slate-200 hover:bg-slate-800"
                 >
                   {crumb.label}
                 </button>
@@ -315,20 +331,33 @@ export default function RepoFilesPage() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {visibleEntries.length > 0 && (
             <a
               href={repoApi.archiveUrl(owner, repo, selectedBranch, "zip")}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-violet-500/50 hover:text-white"
             >
               <Download className="h-3.5 w-3.5" />
               ZIP
             </a>
           )}
+          {canWrite && (
+            <button
+              type="button"
+              onClick={() => {
+                setNewFilePath(currentPath ? `${currentPath}/` : "");
+                setShowNewFileModal(true);
+              }}
+              className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              New file
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowBranchModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-violet-500/50 hover:text-white"
           >
             <Plus className="h-3.5 w-3.5" />
             New branch
@@ -337,16 +366,16 @@ export default function RepoFilesPage() {
       </div>
 
       {latestCommit && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/80 bg-white/70 px-4 py-2.5 text-xs backdrop-blur-xl">
+        <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs">
           <div className="flex min-w-0 items-center gap-2">
-            <GitCommit className="h-4 w-4 shrink-0 text-violet-600" />
-            <span className="truncate font-semibold text-slate-800">
+            <GitCommit className="h-4 w-4 shrink-0 text-violet-400" />
+            <span className="truncate font-semibold text-slate-100">
               {formatAuthorName(
                 latestCommit.author || latestCommit.authorName,
                 owner
               )}
             </span>
-            <span className="truncate text-slate-600">
+            <span className="truncate text-slate-400">
               {latestCommit.message || "Latest commit"}
             </span>
           </div>
@@ -356,7 +385,7 @@ export default function RepoFilesPage() {
                 ? `/${owner}/${repo}/commit/${latestCommitHash}`
                 : `/${owner}/${repo}/commits`
             }
-            className="shrink-0 font-mono text-[11px] font-semibold text-violet-600 hover:underline"
+            className="shrink-0 font-mono text-[11px] font-semibold text-violet-300 hover:underline"
           >
             {latestCommitHash ? latestCommitHash.slice(0, 7) : "View history"}
           </Link>
@@ -366,7 +395,7 @@ export default function RepoFilesPage() {
       {error && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+          className="flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
         >
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
@@ -374,8 +403,8 @@ export default function RepoFilesPage() {
       )}
 
       {selectedFile ? (
-        <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/85 shadow-sm backdrop-blur-xl">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5">
+        <div className="glass-panel overflow-hidden rounded-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/80 px-4 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
@@ -383,29 +412,36 @@ export default function RepoFilesPage() {
                   setSelectedFile(null);
                   setBlobError("");
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back
               </button>
-              <span className="truncate font-mono text-xs font-semibold text-slate-900">
+              <span className="truncate font-mono text-xs font-semibold text-slate-100">
                 {selectedFile.path}
               </span>
               {formatBytes(selectedFile.size) && (
-                <span className="rounded-md bg-slate-200/70 px-1.5 py-0.5 text-[10px] text-slate-600">
+                <span className="rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
                   {formatBytes(selectedFile.size)}
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-2">
+              <Link
+                to={`/${owner}/${repo}/edit/${encodeURIComponent(selectedBranch)}/${selectedFile.path}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-xs font-semibold text-violet-300 hover:bg-violet-500/25"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {canWrite ? "Edit Live" : "View Live"}
+              </Link>
               <button
                 type="button"
                 onClick={handleCopyBlob}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-violet-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-violet-500/50"
               >
                 {copiedBlob ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
@@ -414,7 +450,7 @@ export default function RepoFilesPage() {
               <button
                 type="button"
                 onClick={handleDownloadBlob}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-violet-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-violet-500/50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download
@@ -423,11 +459,11 @@ export default function RepoFilesPage() {
           </div>
 
           {loadingBlob ? (
-            <div className="p-8 text-center text-xs text-slate-500">
+            <div className="p-8 text-center text-xs text-slate-400">
               Loading file content...
             </div>
           ) : (
-            <div className="overflow-x-auto bg-slate-950 text-slate-100">
+            <div className="overflow-x-auto bg-[#060911] text-slate-100">
               <table className="w-full border-collapse font-mono text-xs leading-6">
                 <tbody>
                   {lines.map((line, i) => (
@@ -444,48 +480,59 @@ export default function RepoFilesPage() {
           )}
         </div>
       ) : loadingTree ? (
-        <div className="rounded-2xl border border-white/80 bg-white/75 p-10 text-center text-sm text-slate-500 backdrop-blur-xl">
+        <div className="glass-panel rounded-2xl p-10 text-center text-sm text-slate-400">
           Loading repository files...
         </div>
       ) : visibleEntries.length === 0 && !currentPath ? (
-        <div className="space-y-4 rounded-2xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
+        <div className="glass-panel space-y-4 rounded-2xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-white">
                 This repository is empty
               </h2>
-              <p className="text-xs text-slate-600">
-                Push directly from VS Code Source Control or terminal using your Personal Access Token.
+              <p className="text-xs text-slate-400">
+                Push from VS Code / Git or create your first file right in the live editor.
               </p>
             </div>
-            <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setSetupMode("git")}
-                className={`rounded-lg px-3 py-1 font-medium transition ${
-                  setupMode === "git"
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                Git / VS Code
-              </button>
-              <button
-                type="button"
-                onClick={() => setSetupMode("vh")}
-                className={`rounded-lg px-3 py-1 font-medium transition ${
-                  setupMode === "vh"
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                vh CLI
-              </button>
+            <div className="flex items-center gap-2">
+              {canWrite && (
+                <Link
+                  to={`/${owner}/${repo}/edit/${encodeURIComponent(selectedBranch)}/README.md`}
+                  className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  Create README.md
+                </Link>
+              )}
+              <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSetupMode("git")}
+                  className={`rounded-lg px-3 py-1 font-medium transition ${
+                    setupMode === "git"
+                      ? "bg-violet-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Git / VS Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSetupMode("vh")}
+                  className={`rounded-lg px-3 py-1 font-medium transition ${
+                    setupMode === "vh"
+                      ? "bg-violet-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  vh CLI
+                </button>
+              </div>
             </div>
           </div>
 
           {setupMode === "git" ? (
-            <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
+            <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-[#060911] p-4 font-mono text-xs leading-relaxed text-slate-200">
 {`git init
 git add .
 git commit -m "Initial commit"
@@ -495,7 +542,7 @@ git push -u origin ${selectedBranch || "main"}
 # When prompted for password, paste a Personal Access Token from Settings -> Developer tokens`}
             </pre>
           ) : (
-            <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
+            <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-[#060911] p-4 font-mono text-xs leading-relaxed text-slate-200">
 {`vh init ${selectedBranch || "main"}
 vh track README.md
 vh commit -m "Initial commit"
@@ -504,7 +551,7 @@ vh push ${owner}/${repo}`}
           )}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-sm backdrop-blur-xl">
+        <div className="glass-panel overflow-hidden rounded-2xl">
           {currentPath && (
             <button
               type="button"
@@ -513,14 +560,14 @@ vh push ${owner}/${repo}`}
                 parts.pop();
                 setCurrentPath(parts.join("/"));
               }}
-              className="flex w-full items-center gap-3 border-b border-slate-200/70 px-4 py-2.5 text-left text-xs font-medium text-slate-600 hover:bg-slate-50"
+              className="flex w-full items-center gap-3 border-b border-slate-800/80 px-4 py-2.5 text-left text-xs font-medium text-slate-400 hover:bg-slate-800/40"
             >
-              <ArrowLeft className="h-4 w-4 text-slate-400" />
+              <ArrowLeft className="h-4 w-4 text-slate-500" />
               <span className="font-mono">..</span>
             </button>
           )}
 
-          <ul className="divide-y divide-slate-200/60">
+          <ul className="divide-y divide-slate-800/70">
             {visibleEntries.map((entry) => {
               const isDir = entry.type === "tree";
               return (
@@ -530,25 +577,25 @@ vh push ${owner}/${repo}`}
                     onClick={() =>
                       isDir ? setCurrentPath(entry.path) : handleOpenBlob(entry)
                     }
-                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left text-xs transition hover:bg-violet-50/60"
+                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left text-xs transition hover:bg-slate-800/40"
                   >
                     <span className="inline-flex min-w-0 items-center gap-2.5">
                       {isDir ? (
-                        <Folder className="h-4 w-4 shrink-0 text-violet-600" />
+                        <Folder className="h-4 w-4 shrink-0 text-violet-400" />
                       ) : (
-                        <FileCode2 className="h-4 w-4 shrink-0 text-slate-500" />
+                        <FileCode2 className="h-4 w-4 shrink-0 text-sky-400" />
                       )}
                       <span
                         className={`truncate font-mono ${
                           isDir
-                            ? "font-semibold text-slate-900"
-                            : "text-slate-700 hover:text-violet-700"
+                            ? "font-semibold text-slate-100"
+                            : "text-slate-300 hover:text-violet-300"
                         }`}
                       >
                         {entry.name}
                       </span>
                     </span>
-                    <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                    <span className="shrink-0 font-mono text-[11px] text-slate-500">
                       {isDir
                         ? "folder"
                         : formatBytes(entry.size) ||
@@ -565,27 +612,25 @@ vh push ${owner}/${repo}`}
       {showBranchModal && (
         <div
           onClick={() => setShowBranchModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border border-white/80 bg-white/95 p-5 shadow-2xl"
+            className="glass-panel w-full max-w-sm rounded-3xl p-5"
           >
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Create branch
-              </h3>
+              <h3 className="text-sm font-bold text-white">Create branch</h3>
               <button
                 type="button"
                 onClick={() => setShowBranchModal(false)}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <form onSubmit={handleCreateBranch} className="space-y-3">
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-slate-300">
                 Branch name
                 <input
                   type="text"
@@ -593,12 +638,12 @@ vh push ${owner}/${repo}`}
                   value={newBranchName}
                   onChange={(e) => setNewBranchName(e.target.value)}
                   placeholder="feat/auth-middleware"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-violet-500"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
                 />
               </label>
 
               {branchError && (
-                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                   {branchError}
                 </p>
               )}
@@ -609,6 +654,51 @@ vh push ${owner}/${repo}`}
                 className="w-full rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:opacity-60"
               >
                 {creatingBranch ? "Creating..." : "Create branch"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showNewFileModal && (
+        <div
+          onClick={() => setShowNewFileModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel w-full max-w-sm rounded-3xl p-5"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">New file in live editor</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewFileModal(false)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleOpenNewFile} className="space-y-3">
+              <label className="block text-xs font-medium text-slate-300">
+                File path on <code className="font-mono text-violet-300">{selectedBranch}</code>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={newFilePath}
+                  onChange={(e) => setNewFilePath(e.target.value)}
+                  placeholder="src/hello.js"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                />
+              </label>
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 py-2 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                Open in Monaco + Yjs Editor
               </button>
             </form>
           </div>

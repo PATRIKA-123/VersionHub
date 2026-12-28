@@ -38,8 +38,29 @@ export default function RepoWebhooksTab() {
   }, [owner, repo]);
 
   useEffect(() => {
-    loadHooks();
-  }, [loadHooks]);
+    let active = true;
+    repoApi
+      .webhooks(owner, repo)
+      .then(({ data }) => {
+        if (!active) return;
+        setHooks(data?.webhooks ?? []);
+        setError("");
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err.response?.data?.error ||
+              "Only repository owners/admins can manage webhooks."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner, repo]);
 
   const toggleEvent = (ev) => {
     setEvents((prev) =>

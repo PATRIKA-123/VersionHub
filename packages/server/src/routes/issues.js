@@ -2,6 +2,7 @@ import express from "express";
 import { prisma } from "../lib/prisma.js";
 import { publicProfileSelect } from "../lib/config.js";
 import { createNotification } from "../lib/notifications.js";
+import { dispatchRepoWebhooks } from "../lib/webhooks.js";
 import { optionalAuth, requireAuth } from "../middleware/auth.js";
 import { requireRepoAccess } from "../middleware/repoAccess.js";
 
@@ -86,13 +87,22 @@ router.post(
         },
       });
 
+      const ns = req.repo.org?.slug || req.repo.owner.username;
+      dispatchRepoWebhooks(req.repo.id, "issue.opened", {
+        repository: `${ns}/${req.repo.slug}`,
+        issueId: issue.id,
+        title: issue.title,
+        author: req.user.username,
+        labels: issue.labels,
+      });
+
       if (req.repo.ownerId !== req.user.id) {
         await createNotification({
           userId: req.repo.ownerId,
           title: `New issue #${issue.id} in ${req.repo.slug}`,
           detail: `${req.user.username} opened: ${issue.title}`,
           type: "issue",
-          link: `/${req.repo.owner.username}/${req.repo.slug}/issues`,
+          link: `/${ns}/${req.repo.slug}/issues`,
         });
       }
 
@@ -191,12 +201,13 @@ router.post(
       });
 
       if (issue.authorId !== req.user.id) {
+        const ns = req.repo.org?.slug || req.repo.owner.username;
         await createNotification({
           userId: issue.authorId,
           title: `Comment on issue #${issue.id}`,
           detail: `${req.user.username} commented in ${req.repo.slug}`,
           type: "issue",
-          link: `/${req.repo.owner.username}/${req.repo.slug}/issues`,
+          link: `/${ns}/${req.repo.slug}/issues`,
         });
       }
 
