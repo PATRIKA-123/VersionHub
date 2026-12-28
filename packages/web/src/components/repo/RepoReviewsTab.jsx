@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useOutletContext, useParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import {
   GitPullRequestDraft,
   Plus,
   MessageSquare,
   GitBranch,
+  GitFork,
+  CheckCircle2,
   X,
   AlertCircle,
 } from "lucide-react";
@@ -25,7 +27,8 @@ function statusBadgeClass(status = "") {
 
 export default function RepoReviewsTab() {
   const { owner = "", repo = "" } = useParams();
-  const { repository = null, branches = [] } = useOutletContext() || {};
+  const navigate = useNavigate();
+  const { repository = null, branches = [], pushTick = 0 } = useOutletContext() || {};
 
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [reviewsState, setReviewsState] = useState({
@@ -35,6 +38,7 @@ export default function RepoReviewsTab() {
   });
 
   const [showCreate, setShowCreate] = useState(false);
+  const [openAgainstParent, setOpenAgainstParent] = useState(false);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -44,8 +48,8 @@ export default function RepoReviewsTab() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
 
-  const fetchKey = `${owner}/${repo}:${statusFilter}`;
-  const loading = reviewsState.key !== fetchKey;
+  const fetchKey = `${owner}/${repo}:${statusFilter}:${pushTick}`;
+  const loading = !reviewsState.key.startsWith(`${owner}/${repo}:${statusFilter}:`);
   const reviews = loading ? [] : reviewsState.reviews;
   const error = loading ? "" : reviewsState.error;
 
@@ -67,7 +71,7 @@ export default function RepoReviewsTab() {
           setReviewsState({
             key: fetchKey,
             reviews: [],
-            error: err.response?.data?.error || "Failed to load reviews.",
+            error: err.response?.data?.error || "Failed to load pull requests.",
           });
         });
     },
@@ -87,13 +91,22 @@ export default function RepoReviewsTab() {
     setCreateError("");
     setCreating(true);
     try {
-      await reviewApi.create(owner, repo, {
+      const parent = repository?.forkedFrom;
+      const targetOwner =
+        openAgainstParent && parent ? parent.owner.username : owner;
+      const targetSlug = openAgainstParent && parent ? parent.slug : repo;
+
+      const { data } = await reviewApi.create(targetOwner, targetSlug, {
         title: form.title.trim(),
         description: form.description.trim(),
         sourceBranch: form.sourceBranch.trim(),
         targetBranch:
           form.targetBranch.trim() || repository?.defaultBranch || "main",
+        ...(openAgainstParent && parent
+          ? { sourceRepoOwner: owner, sourceRepoSlug: repo }
+          : {}),
       });
+
       setForm({
         title: "",
         description: "",
@@ -101,9 +114,14 @@ export default function RepoReviewsTab() {
         targetBranch: repository?.defaultBranch || "main",
       });
       setShowCreate(false);
-      loadReviews({ current: true });
+      const prNum = data?.review?.number ?? data?.review?.id;
+      if (openAgainstParent && parent && prNum) {
+        navigate(`/${targetOwner}/${targetSlug}/reviews/${prNum}`);
+      } else {
+        loadReviews({ current: true });
+      }
     } catch (err) {
-      setCreateError(err.response?.data?.error || "Failed to create review.");
+      setCreateError(err.response?.data?.error || "Failed to create pull request.");
     } finally {
       setCreating(false);
     }
@@ -129,14 +147,32 @@ export default function RepoReviewsTab() {
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-violet-500/25 transition hover:bg-violet-500"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New review
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {repository?.forkedFrom && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenAgainstParent(true);
+                setShowCreate(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              Contribute to upstream
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenAgainstParent(false);
+              setShowCreate(true);
+            }}
+            className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-violet-500/25 transition hover:bg-violet-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New pull request
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -151,66 +187,85 @@ export default function RepoReviewsTab() {
 
       {loading ? (
         <div className="rounded-2xl border border-white/80 bg-white/75 p-8 text-center text-sm text-slate-500">
-          Loading reviews...
+          Loading pull requests...
         </div>
       ) : reviews.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-10 text-center">
           <GitPullRequestDraft className="mx-auto h-7 w-7 text-violet-500" />
           <p className="mt-2 text-sm font-semibold text-slate-800">
-            No reviews found
+            No pull requests found
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Open a review to discuss and merge changes between branches.
+            Open a pull request to collaborate, review diffs live, and merge cleanly.
           </p>
         </div>
       ) : (
         <div className="divide-y divide-slate-200/70 overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-sm backdrop-blur-xl">
-          {reviews.map((review) => (
-            <Link
-              key={review.id}
-              to={`/${owner}/${repo}/reviews/${review.id}`}
-              className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 transition hover:bg-violet-50/40"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900">
-                    {review.title}
-                  </span>
-                  <span className="font-mono text-xs text-slate-400">
-                    #{review.id}
-                  </span>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusBadgeClass(
-                      review.status
-                    )}`}
-                  >
-                    {review.status}
-                  </span>
+          {reviews.map((review) => {
+            const prNum = review.number ?? review.id;
+            const isCrossFork =
+              review.sourceRepo && review.sourceRepo.id !== review.repoId;
+            return (
+              <Link
+                key={review.id}
+                to={`/${owner}/${repo}/reviews/${prNum}`}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 transition hover:bg-violet-50/40"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900">
+                      {review.title}
+                    </span>
+                    <span className="font-mono text-xs text-slate-400">
+                      #{prNum}
+                    </span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusBadgeClass(
+                        review.status
+                      )}`}
+                    >
+                      {review.status}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>
+                      {review.author?.displayName ||
+                        review.author?.username ||
+                        owner}
+                    </span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-sky-700">
+                      {isCrossFork ? (
+                        <GitFork className="h-3 w-3" />
+                      ) : (
+                        <GitBranch className="h-3 w-3" />
+                      )}
+                      {isCrossFork
+                        ? `${review.sourceRepo.owner.username}/${review.sourceRepo.slug}:${review.sourceBranch}`
+                        : review.sourceBranch}
+                    </span>
+                    <span>→</span>
+                    <span className="font-mono text-violet-700">
+                      {review.targetBranch}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span>
-                    {review.author?.displayName ||
-                      review.author?.username ||
-                      owner}
-                  </span>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-sky-700">
-                    <GitBranch className="h-3 w-3" />
-                    {review.sourceBranch}
-                  </span>
-                  <span>→</span>
-                  <span className="font-mono text-violet-700">
-                    {review.targetBranch}
-                  </span>
-                </div>
-              </div>
 
-              <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                <MessageSquare className="h-3.5 w-3.5" />
-                {review._count?.comments ?? review.comments?.length ?? 0}
-              </span>
-            </Link>
-          ))}
+                <div className="flex items-center gap-3 text-xs text-slate-500">
+                  {review.approvalsCount > 0 && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {review.approvalsCount}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    {review._count?.comments ?? review.comments?.length ?? 0}
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       )}
 
@@ -225,7 +280,9 @@ export default function RepoReviewsTab() {
           >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
-                Open merge review
+                {openAgainstParent && repository?.forkedFrom
+                  ? `PR to ${repository.forkedFrom.owner.username}/${repository.forkedFrom.slug}`
+                  : "Open pull request"}
               </h3>
               <button
                 type="button"
@@ -244,14 +301,14 @@ export default function RepoReviewsTab() {
                   required
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder="Add branch validation"
+                  placeholder="Add authentication middleware"
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-violet-500"
                 />
               </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Source branch
+                  Source branch ({repo})
                   <select
                     required
                     value={form.sourceBranch}
@@ -271,23 +328,35 @@ export default function RepoReviewsTab() {
 
                 <label className="block text-xs font-semibold text-slate-700">
                   Target branch
-                  <select
-                    required
-                    value={form.targetBranch}
-                    onChange={(e) =>
-                      setForm({ ...form, targetBranch: e.target.value })
-                    }
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-normal text-slate-900 outline-none focus:border-violet-500"
-                  >
-                    {(branches.length > 0
-                      ? branches
-                      : [{ name: repository?.defaultBranch || "main" }]
-                    ).map((b) => (
-                      <option key={b.name} value={b.name}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
+                  {openAgainstParent ? (
+                    <input
+                      type="text"
+                      required
+                      value={form.targetBranch}
+                      onChange={(e) =>
+                        setForm({ ...form, targetBranch: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-normal text-slate-900 outline-none focus:border-violet-500"
+                    />
+                  ) : (
+                    <select
+                      required
+                      value={form.targetBranch}
+                      onChange={(e) =>
+                        setForm({ ...form, targetBranch: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-normal text-slate-900 outline-none focus:border-violet-500"
+                    >
+                      {(branches.length > 0
+                        ? branches
+                        : [{ name: repository?.defaultBranch || "main" }]
+                      ).map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </label>
               </div>
 
@@ -299,7 +368,7 @@ export default function RepoReviewsTab() {
                   onChange={(e) =>
                     setForm({ ...form, description: e.target.value })
                   }
-                  placeholder="Summarize your changes..."
+                  placeholder="Explain what changed and why..."
                   className="mt-1 w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-normal text-slate-900 outline-none focus:border-violet-500"
                 />
               </label>
@@ -315,7 +384,7 @@ export default function RepoReviewsTab() {
                 disabled={creating}
                 className="w-full rounded-xl bg-violet-600 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:opacity-60"
               >
-                {creating ? "Opening review..." : "Open review"}
+                {creating ? "Opening pull request..." : "Open pull request"}
               </button>
             </form>
           </div>

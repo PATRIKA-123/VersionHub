@@ -15,15 +15,22 @@ import {
   AlertTriangle,
   LogOut,
   Download,
+  Bell,
+  Lock,
+  Box,
 } from "lucide-react";
 import { authApi, tokenApi } from "../lib/api";
+import Avatar3DPicker from "../components/profile/Avatar3DPicker";
+import { ConfirmDialog } from "../components/ui/DesignSystem";
 
 const SECTIONS = [
   { id: "profile", label: "Public profile", icon: User },
   { id: "account", label: "Account", icon: Shield },
+  { id: "appearance", label: "Appearance", icon: SlidersHorizontal },
+  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "security", label: "Security", icon: Lock },
   { id: "tokens", label: "Developer tokens", icon: KeyRound },
   { id: "cli", label: "CLI setup", icon: Terminal },
-  { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
 ];
 
 const PREFS_KEY = "vh_user_preferences_v1";
@@ -37,7 +44,6 @@ export default function SettingsPage({
   const navigate = useNavigate();
   const [section, setSection] = useState(initialTab);
 
-  // Profile form state (component is keyed by user?.id & tab in App.jsx)
   const [profile, setProfile] = useState({
     displayName: user?.displayName || "",
     bio: user?.bio || "",
@@ -48,8 +54,8 @@ export default function SettingsPage({
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
 
-  // Tokens state
   const [tokensState, setTokensState] = useState({
     loaded: false,
     tokens: [],
@@ -59,21 +65,36 @@ export default function SettingsPage({
   const [creatingToken, setCreatingToken] = useState(false);
   const [newRawToken, setNewRawToken] = useState("");
   const [tokenActionError, setTokenActionError] = useState("");
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const [revoking, setRevoking] = useState(false);
   const [copiedId, setCopiedId] = useState("");
 
   const [prefs, setPrefs] = useState(() => {
+    const serverPrefs =
+      user?.preferences && typeof user.preferences === "object"
+        ? user.preferences
+        : null;
     try {
-      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || "null");
+      const saved =
+        serverPrefs || JSON.parse(localStorage.getItem(PREFS_KEY) || "null");
       return {
         defaultBranch: saved?.defaultBranch || "main",
         compactDiffs: Boolean(saved?.compactDiffs),
-        showEmailOnProfile: Boolean(saved?.showEmailOnProfile),
+        reducedMotion: Boolean(saved?.reducedMotion),
+        notifyReviews: saved?.notifyReviews ?? true,
+        notifySecurity: saved?.notifySecurity ?? true,
+        notifyDigest: Boolean(saved?.notifyDigest),
+        twoFactorUi: Boolean(saved?.twoFactorUi),
       };
     } catch {
       return {
         defaultBranch: "main",
         compactDiffs: false,
-        showEmailOnProfile: false,
+        reducedMotion: false,
+        notifyReviews: true,
+        notifySecurity: true,
+        notifyDigest: false,
+        twoFactorUi: false,
       };
     }
   });
@@ -137,6 +158,22 @@ export default function SettingsPage({
     }
   };
 
+  const handleSave3DAvatar = async (avatarDataUri) => {
+    setProfile((prev) => ({ ...prev, avatarUrl: avatarDataUri }));
+    setPickerOpen(false);
+    try {
+      const { data } = await authApi.updateProfile({
+        ...profile,
+        avatarUrl: avatarDataUri,
+      });
+      if (data?.user) onUserUpdate?.(data.user);
+      setProfileSaved(true);
+      setTimeout(() => setProfileSaved(false), 2500);
+    } catch {
+      onUserUpdate?.({ ...user, ...profile, avatarUrl: avatarDataUri });
+    }
+  };
+
   const handleCreateToken = async (e) => {
     e.preventDefault();
     const trimmed = tokenName.trim();
@@ -175,28 +212,35 @@ export default function SettingsPage({
     }
   };
 
-  const handleRevokeToken = async (id) => {
-    const confirmed = window.confirm(
-      "Revoke this token? Any CLI using it will lose access."
-    );
-    if (!confirmed) return;
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
     setTokenActionError("");
     try {
-      await tokenApi.revoke(id);
+      await tokenApi.revoke(revokeTarget.id);
       setTokensState((prev) => ({
         ...prev,
-        tokens: prev.tokens.filter((t) => t.id !== id),
+        tokens: prev.tokens.filter((t) => t.id !== revokeTarget.id),
       }));
+      setRevokeTarget(null);
     } catch (err) {
       setTokenActionError(
         err.response?.data?.error || "Failed to revoke token."
       );
+    } finally {
+      setRevoking(false);
     }
   };
 
-  const handleSavePrefs = (e) => {
+  const handleSavePrefs = async (e) => {
     e.preventDefault();
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    try {
+      const { data } = await authApi.updatePreferences(prefs);
+      if (data?.user) onUserUpdate?.(data.user);
+    } catch {
+      // keep local copy if offline
+    }
     setPrefsSaved(true);
     setTimeout(() => setPrefsSaved(false), 2200);
   };
@@ -233,17 +277,14 @@ export default function SettingsPage({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900">
-          Settings
-        </h1>
-        <p className="mt-1 text-xs text-slate-500">
-          Manage your public profile, account details, developer access tokens,
-          and CLI setup.
+        <h1 className="text-xl font-bold tracking-tight text-white">Settings</h1>
+        <p className="mt-1 text-xs text-slate-400">
+          Manage your public profile, 3D avatar, appearance, notifications, security, and CLI tokens.
         </p>
       </div>
 
-      <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
-        <aside className="h-fit space-y-1 rounded-2xl border border-white/80 bg-white/75 p-2 shadow-sm backdrop-blur-xl">
+      <div className="grid gap-6 md:grid-cols-[230px_minmax(0,1fr)]">
+        <aside className="glass-panel h-fit space-y-1 rounded-2xl p-2">
           {SECTIONS.map(({ id, label, icon: Icon }) => {
             const active = section === id;
             return (
@@ -257,8 +298,8 @@ export default function SettingsPage({
                 }}
                 className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
                   active
-                    ? "bg-violet-600 text-white shadow-sm"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    ? "bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm"
+                    : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-100"
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -272,19 +313,17 @@ export default function SettingsPage({
           {section === "profile" && (
             <form
               onSubmit={handleSaveProfile}
-              className="space-y-5 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl"
+              className="glass-panel space-y-5 rounded-3xl p-6"
             >
-              <div className="border-b border-slate-200/70 pb-4">
-                <h2 className="text-base font-bold text-slate-900">
-                  Public profile
-                </h2>
-                <p className="text-xs text-slate-500">
+              <div className="border-b border-slate-800/80 pb-4">
+                <h2 className="text-base font-bold text-white">Public profile</h2>
+                <p className="text-xs text-slate-400">
                   Shown on your profile page, commits, and repository reviews.
                 </p>
               </div>
 
               {profileError && (
-                <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span>{profileError}</span>
                 </div>
@@ -295,17 +334,28 @@ export default function SettingsPage({
                   <img
                     src={profile.avatarUrl}
                     alt={profile.displayName || user?.username}
-                    className="h-16 w-16 rounded-2xl border-2 border-white object-cover shadow-md"
+                    className="h-16 w-16 rounded-2xl border-2 border-slate-700 object-cover shadow-md"
                   />
                 ) : (
-                  <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-emerald-500 text-xl font-bold text-white shadow-md">
+                  <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-sky-500 text-xl font-bold text-white shadow-md">
                     {initials}
                   </div>
                 )}
-                <div className="min-w-0 flex-1">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Avatar URL
-                  </label>
+
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white"
+                    >
+                      <Box className="h-3.5 w-3.5" />
+                      Choose 3D Avatar
+                    </button>
+                    <span className="text-[11px] text-slate-400">
+                      or paste an image URL below
+                    </span>
+                  </div>
                   <input
                     type="url"
                     value={profile.avatarUrl}
@@ -313,13 +363,13 @@ export default function SettingsPage({
                       setProfile({ ...profile, avatarUrl: e.target.value })
                     }
                     placeholder="https://..."
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-violet-500"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-violet-500"
                   />
                 </div>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="text-xs font-semibold text-slate-700">
+                <label className="text-xs font-semibold text-slate-300">
                   Display name
                   <input
                     type="text"
@@ -328,11 +378,11 @@ export default function SettingsPage({
                       setProfile({ ...profile, displayName: e.target.value })
                     }
                     placeholder="Your name"
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-violet-500"
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-normal text-slate-100 outline-none focus:border-violet-500"
                   />
                 </label>
 
-                <label className="text-xs font-semibold text-slate-700">
+                <label className="text-xs font-semibold text-slate-300">
                   Location
                   <input
                     type="text"
@@ -341,11 +391,11 @@ export default function SettingsPage({
                       setProfile({ ...profile, location: e.target.value })
                     }
                     placeholder="City, Country"
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-violet-500"
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-normal text-slate-100 outline-none focus:border-violet-500"
                   />
                 </label>
 
-                <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                <label className="text-xs font-semibold text-slate-300 sm:col-span-2">
                   Website / Portfolio
                   <input
                     type="text"
@@ -354,11 +404,11 @@ export default function SettingsPage({
                       setProfile({ ...profile, website: e.target.value })
                     }
                     placeholder="https://your-site.com"
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-violet-500"
+                    className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-normal text-slate-100 outline-none focus:border-violet-500"
                   />
                 </label>
 
-                <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                <label className="text-xs font-semibold text-slate-300 sm:col-span-2">
                   Bio
                   <textarea
                     rows={3}
@@ -367,14 +417,14 @@ export default function SettingsPage({
                       setProfile({ ...profile, bio: e.target.value })
                     }
                     placeholder="Tell developers what you're building..."
-                    className="mt-1.5 w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-violet-500"
+                    className="mt-1.5 w-full resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-normal text-slate-100 outline-none focus:border-violet-500"
                   />
                 </label>
               </div>
 
               <div className="flex items-center justify-between pt-2">
                 {profileSaved ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
                     <Check className="h-3.5 w-3.5" /> Profile updated.
                   </span>
                 ) : (
@@ -383,7 +433,7 @@ export default function SettingsPage({
                 <button
                   type="submit"
                   disabled={savingProfile}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition hover:bg-violet-500 disabled:opacity-60"
+                  className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" />
                   {savingProfile ? "Saving..." : "Update profile"}
@@ -394,72 +444,250 @@ export default function SettingsPage({
 
           {section === "account" && (
             <div className="space-y-5">
-              <div className="space-y-5 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
-                <div className="border-b border-slate-200/70 pb-4">
-                  <h2 className="text-base font-bold text-slate-900">
-                    Account details
-                  </h2>
-                  <p className="text-xs text-slate-500">
+              <div className="glass-panel space-y-5 rounded-3xl p-6">
+                <div className="border-b border-slate-800/80 pb-4">
+                  <h2 className="text-base font-bold text-white">Account details</h2>
+                  <p className="text-xs text-slate-400">
                     Core identity attributes linked to your VersionHub session.
                   </p>
                 </div>
 
                 <dl className="grid gap-4 text-xs sm:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/70 p-3.5">
-                    <dt className="font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+                    <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Username
                     </dt>
-                    <dd className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                    <dd className="mt-1 font-mono text-sm font-semibold text-white">
                       @{user?.username}
                     </dd>
                   </div>
-                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/70 p-3.5">
-                    <dt className="font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+                    <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Email
                     </dt>
-                    <dd className="mt-1 text-sm text-slate-900">
-                      {user?.email}
-                    </dd>
+                    <dd className="mt-1 text-sm text-slate-200">{user?.email}</dd>
                   </div>
-                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/70 p-3.5">
-                    <dt className="font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+                    <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Joined
                     </dt>
-                    <dd className="mt-1 text-sm text-slate-900">
+                    <dd className="mt-1 text-sm text-slate-200">
                       {user?.createdAt
                         ? new Date(user.createdAt).toLocaleDateString()
                         : "—"}
                     </dd>
                   </div>
-                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/70 p-3.5">
-                    <dt className="font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+                    <dt className="font-semibold uppercase tracking-wider text-slate-500">
                       Account ID
                     </dt>
-                    <dd className="mt-1 truncate font-mono text-[11px] text-slate-600">
+                    <dd className="mt-1 truncate font-mono text-[11px] text-slate-400">
                       {user?.id || "—"}
                     </dd>
                   </div>
                 </dl>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-rose-200 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
+              <div className="glass-panel flex flex-wrap items-center justify-between gap-4 rounded-3xl border-rose-500/30 p-6">
                 <div>
-                  <h3 className="text-sm font-bold text-rose-700">
-                    Active session
-                  </h3>
-                  <p className="text-xs text-slate-500">
+                  <h3 className="text-sm font-bold text-rose-400">Active session</h3>
+                  <p className="text-xs text-slate-400">
                     Sign out and clear the{" "}
-                    <code className="font-mono">vh_session</code> cookie on this
-                    browser.
+                    <code className="font-mono text-slate-300">vh_session</code> cookie on this browser.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Sign out
+                </button>
+              </div>
+            </div>
+          )}
+
+          {section === "appearance" && (
+            <form
+              onSubmit={handleSavePrefs}
+              className="glass-panel space-y-5 rounded-3xl p-6"
+            >
+              <div className="border-b border-slate-800/80 pb-4">
+                <h2 className="text-base font-bold text-white">Appearance</h2>
+                <p className="text-xs text-slate-400">
+                  Stored locally in your browser for VersionHub workspace ergonomics.
+                </p>
+              </div>
+
+              <label className="block max-w-xs text-xs font-semibold text-slate-300">
+                Preferred default branch label
+                <input
+                  type="text"
+                  value={prefs.defaultBranch}
+                  onChange={(e) =>
+                    setPrefs({ ...prefs, defaultBranch: e.target.value })
+                  }
+                  className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-violet-500"
+                />
+              </label>
+
+              <div className="space-y-3 text-xs text-slate-300">
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={prefs.compactDiffs}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, compactDiffs: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                  />
+                  Use compact line spacing in commit and review diffs
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={prefs.reducedMotion}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, reducedMotion: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                  />
+                  Reduce ambient orb and card transitions
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                {prefsSaved ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                    <Check className="h-3.5 w-3.5" /> Preferences saved locally.
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="submit"
+                  className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save appearance
+                </button>
+              </div>
+            </form>
+          )}
+
+          {section === "notifications" && (
+            <form
+              onSubmit={handleSavePrefs}
+              className="glass-panel space-y-5 rounded-3xl p-6"
+            >
+              <div className="border-b border-slate-800/80 pb-4">
+                <h2 className="text-base font-bold text-white">Notifications</h2>
+                <p className="text-xs text-slate-400">
+                  Control which workspace alerts appear in your notification tray (saved locally).
+                </p>
+              </div>
+
+              <div className="space-y-3 text-xs text-slate-300">
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={prefs.notifyReviews}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, notifyReviews: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                  />
+                  Pull request comments and merge status updates
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={prefs.notifySecurity}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, notifySecurity: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                  />
+                  SHA-256 integrity alerts and new PAT creation notices
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={prefs.notifyDigest}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, notifyDigest: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-violet-600"
+                  />
+                  Weekly repository activity summary
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                {prefsSaved ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                    <Check className="h-3.5 w-3.5" /> Notification settings saved.
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="submit"
+                  className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save preferences
+                </button>
+              </div>
+            </form>
+          )}
+
+          {section === "security" && (
+            <div className="glass-panel space-y-5 rounded-3xl p-6">
+              <div className="border-b border-slate-800/80 pb-4">
+                <h2 className="text-base font-bold text-white">Security</h2>
+                <p className="text-xs text-slate-400">
+                  Review session authentication and two-factor preferences.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+                <p className="font-semibold text-slate-100">Session Cookie</p>
+                <p className="mt-1 text-slate-400">
+                  Authenticated via <code className="font-mono text-violet-300">httpOnly</code> JWT cookie (<code className="font-mono">vh_session</code>).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+                <div>
+                  <p className="font-semibold text-slate-100">
+                    Two-Factor Authentication (Preview)
+                  </p>
+                  <p className="mt-0.5 text-slate-400">
+                    TOTP enforcement requires backend 2FA enrollment endpoints.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = { ...prefs, twoFactorUi: !prefs.twoFactorUi };
+                    setPrefs(next);
+                    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+                    try {
+                      const { data } = await authApi.updatePreferences(next);
+                      if (data?.user) onUserUpdate?.(data.user);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`rounded-xl border px-3 py-1.5 font-semibold transition ${
+                    prefs.twoFactorUi
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : "border-slate-700 bg-slate-800 text-slate-300"
+                  }`}
+                >
+                  {prefs.twoFactorUi ? "Enabled (UI)" : "Enable (UI)"}
                 </button>
               </div>
             </div>
@@ -469,34 +697,34 @@ export default function SettingsPage({
             <div className="space-y-5">
               <form
                 onSubmit={handleCreateToken}
-                className="space-y-4 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl"
+                className="glass-panel space-y-4 rounded-3xl p-6"
               >
-                <div className="border-b border-slate-200/70 pb-4">
-                  <h2 className="text-base font-bold text-slate-900">
+                <div className="border-b border-slate-800/80 pb-4">
+                  <h2 className="text-base font-bold text-white">
                     Personal access tokens
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-400">
                     Use these tokens with{" "}
-                    <code className="font-mono">vh login &lt;token&gt;</code>{" "}
+                    <code className="font-mono text-violet-300">vh login &lt;token&gt;</code>{" "}
                     when pushing or pulling from the CLI.
                   </p>
                 </div>
 
                 {tokenError && (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                     <AlertCircle className="h-4 w-4 shrink-0" />
                     <span>{tokenError}</span>
                   </div>
                 )}
 
                 {newRawToken && (
-                  <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                    <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+                  <div className="space-y-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
                       <AlertTriangle className="h-4 w-4" />
                       Copy your new token now — it won&apos;t be shown again.
                     </p>
                     <div className="flex items-center gap-2">
-                      <code className="flex-1 overflow-x-auto rounded-lg border border-amber-200 bg-white px-3 py-2 font-mono text-xs text-slate-900">
+                      <code className="flex-1 overflow-x-auto rounded-lg border border-amber-500/30 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100">
                         {newRawToken}
                       </code>
                       <button
@@ -522,12 +750,12 @@ export default function SettingsPage({
                     value={tokenName}
                     onChange={(e) => setTokenName(e.target.value)}
                     placeholder="Token label (e.g., Windows Laptop CLI)"
-                    className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-violet-500"
+                    className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-violet-500"
                   />
                   <button
                     type="submit"
                     disabled={creatingToken}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition hover:bg-violet-500 disabled:opacity-60"
+                    className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-60"
                   >
                     <Plus className="h-4 w-4" />
                     {creatingToken ? "Generating..." : "Generate token"}
@@ -535,28 +763,26 @@ export default function SettingsPage({
                 </div>
               </form>
 
-              <div className="space-y-3 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Active tokens
-                </h3>
+              <div className="glass-panel space-y-3 rounded-3xl p-6">
+                <h3 className="text-sm font-bold text-white">Active tokens</h3>
                 {loadingTokens ? (
-                  <p className="text-xs text-slate-500">Loading tokens...</p>
+                  <p className="text-xs text-slate-400">Loading tokens...</p>
                 ) : tokens.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+                  <p className="rounded-xl border border-dashed border-slate-700/80 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
                     No personal access tokens created yet.
                   </p>
                 ) : (
-                  <ul className="divide-y divide-slate-200/70">
+                  <ul className="divide-y divide-slate-800/80">
                     {tokens.map((t) => (
                       <li
                         key={t.id}
                         className="flex flex-wrap items-center justify-between gap-3 py-3"
                       >
                         <div>
-                          <p className="text-xs font-semibold text-slate-900">
+                          <p className="text-xs font-semibold text-slate-100">
                             {t.name}
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-[11px] text-slate-400">
                             Created{" "}
                             {t.createdAt
                               ? new Date(t.createdAt).toLocaleDateString()
@@ -571,8 +797,8 @@ export default function SettingsPage({
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleRevokeToken(t.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+                          onClick={() => setRevokeTarget(t)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Revoke
@@ -586,21 +812,21 @@ export default function SettingsPage({
           )}
 
           {section === "cli" && (
-            <div className="space-y-4 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-4">
+            <div className="glass-panel space-y-4 rounded-3xl p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-white">
                     CLI authentication
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-400">
                     Save your Personal Access Token and push with the{" "}
-                    <code className="font-mono">vh</code> CLI.
+                    <code className="font-mono text-violet-300">vh</code> CLI.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleDownloadCliEnv}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-300 hover:text-violet-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-violet-500/50 hover:text-white"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Download snippet
@@ -608,7 +834,7 @@ export default function SettingsPage({
               </div>
 
               <div className="relative">
-                <pre className="overflow-x-auto rounded-2xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
+                <pre className="overflow-x-auto rounded-2xl border border-slate-800 bg-[#060911] p-4 font-mono text-xs leading-relaxed text-slate-200">
                   {cliScript}
                 </pre>
                 <button
@@ -626,82 +852,28 @@ export default function SettingsPage({
               </div>
             </div>
           )}
-
-          {section === "preferences" && (
-            <form
-              onSubmit={handleSavePrefs}
-              className="space-y-5 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl"
-            >
-              <div className="border-b border-slate-200/70 pb-4">
-                <h2 className="text-base font-bold text-slate-900">
-                  Workspace preferences
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Stored locally in your browser for VersionHub UI ergonomics.
-                </p>
-              </div>
-
-              <label className="block max-w-xs text-xs font-semibold text-slate-700">
-                Preferred default branch label
-                <input
-                  type="text"
-                  value={prefs.defaultBranch}
-                  onChange={(e) =>
-                    setPrefs({ ...prefs, defaultBranch: e.target.value })
-                  }
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-violet-500"
-                />
-              </label>
-
-              <div className="space-y-3">
-                <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={prefs.compactDiffs}
-                    onChange={(e) =>
-                      setPrefs({ ...prefs, compactDiffs: e.target.checked })
-                    }
-                    className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
-                  />
-                  Use compact line spacing in commit and review diffs
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={prefs.showEmailOnProfile}
-                    onChange={(e) =>
-                      setPrefs({
-                        ...prefs,
-                        showEmailOnProfile: e.target.checked,
-                      })
-                    }
-                    className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
-                  />
-                  Display my account email badge on my profile header
-                </label>
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
-                {prefsSaved ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                    <Check className="h-3.5 w-3.5" /> Preferences saved locally.
-                  </span>
-                ) : (
-                  <span />
-                )}
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition hover:bg-violet-500"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  Save preferences
-                </button>
-              </div>
-            </form>
-          )}
         </section>
       </div>
+
+      <Avatar3DPicker
+        isOpen={pickerOpen}
+        currentAvatarUrl={profile.avatarUrl}
+        username={user?.username || "developer"}
+        onClose={() => setPickerOpen(false)}
+        onSave={handleSave3DAvatar}
+        saving={savingProfile}
+      />
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        danger
+        loading={revoking}
+        title={`Revoke "${revokeTarget?.name}"?`}
+        description="Any CLI or script using this token will immediately lose access."
+        confirmLabel="Revoke token"
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={handleConfirmRevoke}
+      />
     </div>
   );
 }

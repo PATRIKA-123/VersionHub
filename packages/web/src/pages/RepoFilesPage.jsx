@@ -52,6 +52,7 @@ export default function RepoFilesPage() {
     repository = null,
     branches = [],
     cloneUrl = `${window.location.origin}/${owner}/${repo}.git`,
+    pushTick = 0,
     refreshRepo,
   } = outletContext;
 
@@ -63,6 +64,7 @@ export default function RepoFilesPage() {
       : defaultBranch;
 
   const [currentPath, setCurrentPath] = useState("");
+  const [setupMode, setSetupMode] = useState("git"); // "git" | "vh"
   const [treeState, setTreeState] = useState({
     key: "",
     entries: [],
@@ -81,13 +83,15 @@ export default function RepoFilesPage() {
   const [creatingBranch, setCreatingBranch] = useState(false);
   const [branchError, setBranchError] = useState("");
 
-  const fetchKey = `${owner}/${repo}:${selectedBranch}`;
-  const loadingTree = treeState.key !== fetchKey;
+  const fetchKey = `${owner}/${repo}:${selectedBranch}:${pushTick}`;
+  const loadingTree = treeState.key !== fetchKey && treeState.key === "";
   const entries = useMemo(
-    () => (loadingTree ? [] : treeState.entries),
-    [loadingTree, treeState.entries]
+    () => (treeState.key.startsWith(`${owner}/${repo}:${selectedBranch}:`) ? treeState.entries : []),
+    [owner, repo, selectedBranch, treeState]
   );
-  const latestCommit = loadingTree ? null : treeState.latestCommit;
+  const latestCommit = treeState.key.startsWith(`${owner}/${repo}:${selectedBranch}:`)
+    ? treeState.latestCommit
+    : null;
   const error = blobError || (loadingTree ? "" : treeState.error);
 
   useEffect(() => {
@@ -140,10 +144,7 @@ export default function RepoFilesPage() {
     const grouped = new Map();
 
     for (const entry of entries) {
-      const fullPath = String(entry.path || entry.name || "").replace(
-        /^\/+/,
-        ""
-      );
+      const fullPath = String(entry.path || entry.name || "").replace(/^\/+/, "");
       if (!fullPath) continue;
       if (prefix && !fullPath.startsWith(prefix)) continue;
 
@@ -314,14 +315,25 @@ export default function RepoFilesPage() {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowBranchModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New branch
-        </button>
+        <div className="flex items-center gap-2">
+          {visibleEntries.length > 0 && (
+            <a
+              href={repoApi.archiveUrl(owner, repo, selectedBranch, "zip")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              ZIP
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowBranchModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New branch
+          </button>
+        </div>
       </div>
 
       {latestCommit && (
@@ -437,23 +449,59 @@ export default function RepoFilesPage() {
         </div>
       ) : visibleEntries.length === 0 && !currentPath ? (
         <div className="space-y-4 rounded-2xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
-          <h2 className="text-base font-bold text-slate-900">
-            This repository is empty
-          </h2>
-          <p className="text-xs text-slate-600">
-            Push your first commit using the{" "}
-            <code className="font-mono">vh</code> CLI to populate{" "}
-            <code className="font-mono">{selectedBranch || "main"}</code>:
-          </p>
-          <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                This repository is empty
+              </h2>
+              <p className="text-xs text-slate-600">
+                Push directly from VS Code Source Control or terminal using your Personal Access Token.
+              </p>
+            </div>
+            <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setSetupMode("git")}
+                className={`rounded-lg px-3 py-1 font-medium transition ${
+                  setupMode === "git"
+                    ? "bg-white text-violet-700 shadow-sm"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Git / VS Code
+              </button>
+              <button
+                type="button"
+                onClick={() => setSetupMode("vh")}
+                className={`rounded-lg px-3 py-1 font-medium transition ${
+                  setupMode === "vh"
+                    ? "bg-white text-violet-700 shadow-sm"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                vh CLI
+              </button>
+            </div>
+          </div>
+
+          {setupMode === "git" ? (
+            <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
+{`git init
+git add .
+git commit -m "Initial commit"
+git branch -M ${selectedBranch || "main"}
+git remote add origin ${cloneUrl}
+git push -u origin ${selectedBranch || "main"}
+# When prompted for password, paste a Personal Access Token from Settings -> Developer tokens`}
+            </pre>
+          ) : (
+            <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
 {`vh init ${selectedBranch || "main"}
 vh track README.md
 vh commit -m "Initial commit"
 vh push ${owner}/${repo}`}
-          </pre>
-          <p className="text-[11px] text-slate-500">
-            Remote URL: <code className="font-mono">{cloneUrl}</code>
-          </p>
+            </pre>
+          )}
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-sm backdrop-blur-xl">

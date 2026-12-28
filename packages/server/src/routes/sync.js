@@ -18,10 +18,19 @@ import {
   writeBranchCommit,
   writeStoredObjectRaw,
 } from "../lib/storage.js";
+import {
+  getGitBlob,
+  getGitRepoPath,
+  getGitTree,
+  hasGitRepo,
+  isValidGitHash,
+  runGitFsck,
+} from "../lib/git.js";
+import { emitRepoEvent } from "../lib/realtime.js";
 
 const router = express.Router();
 
-// POST /api/repos/:owner/:repo/push — validate objects, store to disk, sync DB Branch & Commits
+// POST /api/repos/:owner/:repo/push — custom vh CLI push (preserved for hybrid engine)
 router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
   try {
     const { branch, commitHash, objects } = req.body;
@@ -62,7 +71,6 @@ router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async
     const cleanBranch = branch.trim();
     writeBranchCommit(repoDir, cleanBranch, commitHash);
 
-    // Sync branch pointer & commit history into Postgres
     await prisma.branch.upsert({
       where: { repoId_name: { repoId: req.repo.id, name: cleanBranch } },
       update: { commitHash },
@@ -85,6 +93,16 @@ router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async
       });
     }
 
+    emitRepoEvent(req.repo.owner.username, req.repo.slug, "repo:push", {
+      repoId: req.repo.id,
+      owner: req.repo.owner.username,
+      repo: req.repo.slug,
+      actor: req.user.username,
+      branch: cleanBranch,
+      commitHash,
+      pushedAt: new Date().toISOString(),
+    });
+
     return res.json({
       message: `Pushed ${cleanBranch} (${commitHash.slice(0, 8)})`,
       branch: cleanBranch,
@@ -97,7 +115,7 @@ router.post("/:owner/:repo/push", requireAuth, requireRepoAccess("WRITE"), async
   }
 });
 
-// GET /api/repos/:owner/:repo/pull/:branch — send branch commitHash + all objects
+// GET /api/repos/:owner/:repo/pull/:branch — custom vh CLI pull
 router.get(
   "/:owner/:repo/pull/:branch",
   optionalAuth,
@@ -138,19 +156,27 @@ router.get(
   }
 );
 
-// GET /api/repos/:owner/:repo/tree/:branch — read file tree from branch HEAD
+// GET /api/repos/:owner/:repo/tree/:branch — Git bare repo first, vh fallback
 router.get(
   "/:owner/:repo/tree/:branch",
   optionalAuth,
   requireRepoAccess("READ"),
-  (req, res) => {
+  async (req, res) => {
     try {
       const { branch } = req.params;
       if (!isValidBranchName(branch)) {
         return res.status(400).json({ error: "Invalid branch name" });
       }
 
-      const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
+      const ownerUsername = req.repo.owner.username;
+      const slug = req.repo.slug;
+
+      if (hasGitRepo(ownerUsername, slug)) {
+        const tree = await getGitTree(getGitRepoPath(ownerUsername, slug), branch);
+        if (tree) return res.json(tree);
+      }
+
+      const repoDir = getExistingRepoDir(ownerUsername, slug);
       const commitHash = repoDir ? readBranchCommit(repoDir, branch) : null;
       if (!commitHash) {
         return res.status(404).json({ error: `Branch '${branch}' not found` });
@@ -189,30 +215,40 @@ router.get(
   }
 );
 
-// GET /api/repos/:owner/:repo/blob/:hash — decode blob content by SHA-256 hash
+// GET /api/repos/:owner/:repo/blob/:hash — supports Git SHA-1 (40) & vh SHA-256 (64)
 router.get(
   "/:owner/:repo/blob/:hash",
   optionalAuth,
   requireRepoAccess("READ"),
-  (req, res) => {
+  async (req, res) => {
     try {
       const { hash } = req.params;
-      if (!isValidHash(hash)) {
-        return res.status(400).json({ error: "Invalid SHA-256 object hash" });
+      if (!isValidGitHash(hash)) {
+        return res.status(400).json({ error: "Invalid object hash" });
       }
 
-      const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
-      const obj = repoDir ? readStoredObject(repoDir, hash) : null;
-      if (!obj) {
-        return res.status(404).json({ error: "Blob not found" });
+      const ownerUsername = req.repo.owner.username;
+      const slug = req.repo.slug;
+
+      if (hasGitRepo(ownerUsername, slug)) {
+        const blob = await getGitBlob(getGitRepoPath(ownerUsername, slug), hash);
+        if (blob) return res.json(blob);
       }
 
-      return res.json({
-        hash,
-        type: obj.type,
-        size: obj.size,
-        content: obj.content.toString("utf8"),
-      });
+      if (isValidHash(hash)) {
+        const repoDir = getExistingRepoDir(ownerUsername, slug);
+        const obj = repoDir ? readStoredObject(repoDir, hash) : null;
+        if (obj) {
+          return res.json({
+            hash,
+            type: obj.type,
+            size: obj.size,
+            content: obj.content.toString("utf8"),
+          });
+        }
+      }
+
+      return res.status(404).json({ error: "Blob not found" });
     } catch (err) {
       console.error("Blob error:", err);
       return res.status(500).json({ error: "Failed to read blob content" });
@@ -220,17 +256,28 @@ router.get(
   }
 );
 
-// GET /api/repos/:owner/:repo/integrity — verify all stored objects & branch refs
+// GET /api/repos/:owner/:repo/integrity — git fsck or vh SHA-256 check
 router.get(
   "/:owner/:repo/integrity",
   optionalAuth,
   requireRepoAccess("READ"),
-  (req, res) => {
+  async (req, res) => {
     try {
-      const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
+      const ownerUsername = req.repo.owner.username;
+      const slug = req.repo.slug;
+
+      if (hasGitRepo(ownerUsername, slug)) {
+        const result = await runGitFsck(getGitRepoPath(ownerUsername, slug));
+        if (result.objectCount > 0 || !fs.existsSync(getExistingRepoDir(ownerUsername, slug) || "")) {
+          return res.json(result);
+        }
+      }
+
+      const repoDir = getExistingRepoDir(ownerUsername, slug);
       if (!repoDir || !fs.existsSync(repoDir)) {
         return res.json({
           ok: true,
+          engine: "git",
           checkedAt: new Date().toISOString(),
           objectCount: 0,
           verifiedCount: 0,
@@ -238,7 +285,7 @@ router.get(
           issues: [],
         });
       }
-      return res.json(runRepoIntegrityCheck(repoDir));
+      return res.json({ engine: "vh", ...runRepoIntegrityCheck(repoDir) });
     } catch (err) {
       console.error("Integrity check error:", err);
       return res.status(500).json({ error: "Failed to run integrity check" });

@@ -5,7 +5,7 @@ export default function ProtectedRoute({ user, loading, children }) {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6F7FB] text-sm text-slate-500">
+      <div className="flex min-h-screen items-center justify-center bg-[#080c16] text-sm text-slate-400">
         Checking session...
       </div>
     );

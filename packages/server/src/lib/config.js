@@ -21,6 +21,10 @@ export const publicUserSelect = {
   location: true,
   website: true,
   avatarUrl: true,
+  techStack: true,
+  preferences: true,
+  emailVerifiedAt: true,
+  twoFactorEnabled: true,
   createdAt: true,
 };
 
@@ -32,5 +36,6 @@ export const publicProfileSelect = {
   location: true,
   website: true,
   avatarUrl: true,
+  techStack: true,
   createdAt: true,
 };

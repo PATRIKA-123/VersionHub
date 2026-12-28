@@ -1,21 +1,41 @@
 import "dotenv/config";
+import http from "node:http";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import gitHttpRoutes from "./routes/gitHttp.js";
 import authRoutes from "./routes/auth.js";
 import tokenRoutes from "./routes/token.js";
+import orgRoutes from "./routes/orgs.js";
 import repoRoutes from "./routes/repo.js";
+import platformRoutes from "./routes/platform.js";
 import syncRoutes from "./routes/sync.js";
 import reviewRoutes from "./routes/reviews.js";
+import issueRoutes from "./routes/issues.js";
+import discussionRoutes from "./routes/discussions.js";
+import editorRoutes from "./routes/editor.js";
+import workspaceRoutes from "./routes/workspace.js";
+import searchRoutes from "./routes/search.js";
 import commitRoutes from "./routes/commit.js";
 import { PORT } from "./lib/config.js";
+import { initRealtime } from "./lib/realtime.js";
 
 const app = express();
+const httpServer = http.createServer(app);
 
 const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
   .split(",")
   .map((o) => o.trim().replace(/^["']|["']$/g, ""))
   .filter(Boolean);
+
+// Real-time Socket.IO layer (repo updates, PR rooms, Yjs collaborative code editor)
+initRealtime(httpServer, allowedOrigins);
+
+// Internal JSON parser only for Git pre-receive hook callback
+app.use("/api/internal", express.json());
+
+// Real Git Smart HTTP transport — MUST stay before global express.json() so raw packfiles stream untouched
+app.use("/", gitHttpRoutes);
 
 app.use(
   cors({
@@ -33,16 +53,44 @@ app.use(cookieParser());
 
 // Health check
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", service: "VersionHub API" });
+  res.json({
+    status: "ok",
+    service: "VersionHub API",
+    features: [
+      "git-http",
+      "forks",
+      "prs",
+      "issues",
+      "discussions",
+      "orgs",
+      "branch-protection",
+      "webhooks",
+      "ci-checks",
+      "stars",
+      "code-search",
+      "yjs-editor",
+      "2fa-totp",
+      "email-tokens",
+      "scoped-pats",
+      "realtime",
+    ],
+  });
 });
 
-// Routes (no overlapping handlers)
+// REST API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/tokens", tokenRoutes);
-app.use("/api/repos", repoRoutes);   // CRUD, settings, delete, branches, collaborators
-app.use("/api/repos", syncRoutes);   // push, pull, tree/:branch, blob/:hash, integrity
-app.use("/api/repos", reviewRoutes); // reviews & comments
-app.use("/api", commitRoutes);       // /repos/:owner/:repo/commits, /commit/:hash, /users/:username/*
+app.use("/api/orgs", orgRoutes);
+app.use("/api/repos", repoRoutes);
+app.use("/api/repos", platformRoutes);
+app.use("/api/repos", syncRoutes);
+app.use("/api/repos", reviewRoutes);
+app.use("/api/repos", issueRoutes);
+app.use("/api/repos", discussionRoutes);
+app.use("/api/repos", editorRoutes);
+app.use("/api", searchRoutes);
+app.use("/api", workspaceRoutes);
+app.use("/api", commitRoutes);
 
 // Error handler
 app.use((err, _req, res, _next) => {
@@ -59,6 +107,8 @@ app.use((err, _req, res, _next) => {
   return res.status(500).json({ error: "Internal server error" });
 });
 
-app.listen(PORT, () => {
-  console.log(`VersionHub server running on http://localhost:${PORT}`);
+httpServer.listen(PORT, () => {
+  console.log(
+    `VersionHub server running on http://localhost:${PORT} (REST + Git Smart HTTP + Socket.IO + Yjs)`
+  );
 });

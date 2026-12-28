@@ -1,6 +1,7 @@
 import express from "express";
 import fs from "node:fs";
 import { prisma } from "../lib/prisma.js";
+import { publicProfileSelect } from "../lib/config.js";
 import { optionalAuth, requireAuth } from "../middleware/auth.js";
 import { requireRepoAccess } from "../middleware/repoAccess.js";
 import {
@@ -11,8 +12,37 @@ import {
   resolveSafeRepoPath,
   writeBranchCommit,
 } from "../lib/storage.js";
+import {
+  createGitArchiveStream,
+  createGitBranch,
+  ensureBareGitRepo,
+  forkBareGitRepo,
+  getGitRepoPath,
+  hasGitRepo,
+  listGitBranches,
+  setGitHeadBranch,
+  syncGitRepoToDb,
+} from "../lib/git.js";
+import { emitRepoEvent } from "../lib/realtime.js";
 
 const router = express.Router();
+
+const repoInclude = {
+  owner: { select: publicProfileSelect },
+  org: { select: { id: true, name: true, slug: true, avatarUrl: true } },
+  forkedFrom: {
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      owner: { select: { id: true, username: true, displayName: true } },
+      org: { select: { slug: true, name: true } },
+    },
+  },
+  _count: {
+    select: { forks: true, reviews: true, stars: true, watchers: true },
+  },
+};
 
 function toSlug(name) {
   return String(name || "")
@@ -22,7 +52,7 @@ function toSlug(name) {
     .replace(/^-+|-+$/g, "");
 }
 
-// POST /api/repos — create repository + default branch
+// POST /api/repos — create repository + bare Git repo + default branch
 router.post("/", requireAuth, async (req, res) => {
   try {
     const { name, description = "", isPublic = false, defaultBranch = "main" } = req.body;
@@ -50,11 +80,10 @@ router.post("/", requireAuth, async (req, res) => {
         ownerId: req.user.id,
         branches: { create: { name: branchName } },
       },
-      include: {
-        owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        branches: true,
-      },
+      include: { ...repoInclude, branches: true },
     });
+
+    await ensureBareGitRepo(req.user.username, slug, branchName);
 
     return res.status(201).json({ repo });
   } catch (err) {
@@ -74,12 +103,11 @@ router.get("/", requireAuth, async (req, res) => {
         OR: [
           { ownerId: req.user.id },
           { collaborators: { some: { userId: req.user.id } } },
+          { org: { members: { some: { userId: req.user.id } } } },
         ],
       },
       orderBy: { createdAt: "desc" },
-      include: {
-        owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
+      include: repoInclude,
     });
 
     return res.json({ repos });
@@ -91,8 +119,163 @@ router.get("/", requireAuth, async (req, res) => {
 
 // GET /api/repos/:owner/:repo
 router.get("/:owner/:repo", optionalAuth, requireRepoAccess("READ"), async (req, res) => {
-  return res.json({ repo: req.repo, role: req.repoRole });
+  try {
+    const [enriched, starRow, watchRow] = await Promise.all([
+      prisma.repository.findUnique({ where: { id: req.repo.id }, include: repoInclude }),
+      req.user
+        ? prisma.repoStar.findUnique({ where: { repoId_userId: { repoId: req.repo.id, userId: req.user.id } } })
+        : Promise.resolve(null),
+      req.user
+        ? prisma.repoWatch.findUnique({ where: { repoId_userId: { repoId: req.repo.id, userId: req.user.id } } })
+        : Promise.resolve(null),
+    ]);
+    const ns = req.repo.org?.slug || req.repo.owner.username;
+    const engine = hasGitRepo(ns, req.repo.slug) ? "git" : "vh";
+    return res.json({
+      repo: {
+        ...enriched,
+        engine,
+        starredByMe: Boolean(starRow),
+        watchMode: watchRow?.mode || "ignore",
+      },
+      role: req.repoRole,
+    });
+  } catch (err) {
+    console.error("Get repo error:", err);
+    return res.status(500).json({ error: "Failed to load repository" });
+  }
 });
+
+// POST /api/repos/:owner/:repo/fork — create a shared-object Git fork
+router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async (req, res) => {
+  try {
+    const sourceRepo = req.repo;
+    if (sourceRepo.ownerId === req.user.id) {
+      return res.status(400).json({ error: "You already own this repository" });
+    }
+
+    const desiredName = String(req.body?.name || sourceRepo.name).trim();
+    const desiredSlug = toSlug(desiredName) || sourceRepo.slug;
+
+    const existing = await prisma.repository.findFirst({
+      where: { ownerId: req.user.id, slug: desiredSlug },
+    });
+    if (existing) {
+      return res
+        .status(409)
+        .json({ error: `You already have a repository named '${desiredSlug}'` });
+    }
+
+    const fork = await prisma.repository.create({
+      data: {
+        name: desiredName,
+        slug: desiredSlug,
+        description: sourceRepo.description || "",
+        isPublic: sourceRepo.isPublic,
+        defaultBranch: sourceRepo.defaultBranch || "main",
+        ownerId: req.user.id,
+        forkedFromId: sourceRepo.id,
+      },
+      include: repoInclude,
+    });
+
+    await forkBareGitRepo(
+      sourceRepo.owner.username,
+      sourceRepo.slug,
+      req.user.username,
+      desiredSlug,
+      sourceRepo.defaultBranch || "main"
+    );
+
+    const synced = await syncGitRepoToDb(prisma, fork, req.user.id);
+    if (synced.branches.length === 0) {
+      await prisma.branch.upsert({
+        where: { repoId_name: { repoId: fork.id, name: fork.defaultBranch } },
+        update: {},
+        create: { repoId: fork.id, name: fork.defaultBranch },
+      });
+    }
+
+    emitRepoEvent(sourceRepo.owner.username, sourceRepo.slug, "fork:created", {
+      forkId: fork.id,
+      owner: req.user.username,
+      slug: desiredSlug,
+    });
+
+    return res.status(201).json({ repo: fork });
+  } catch (err) {
+    console.error("Fork repo error:", err);
+    return res.status(500).json({ error: "Failed to fork repository" });
+  }
+});
+
+// GET /api/repos/:owner/:repo/forks — list forks of a repository
+router.get("/:owner/:repo/forks", optionalAuth, requireRepoAccess("READ"), async (req, res) => {
+  try {
+    const forks = await prisma.repository.findMany({
+      where: {
+        forkedFromId: req.repo.id,
+        OR: [
+          { isPublic: true },
+          ...(req.user
+            ? [
+                { ownerId: req.user.id },
+                { collaborators: { some: { userId: req.user.id } } },
+              ]
+            : []),
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      include: repoInclude,
+    });
+    return res.json({ forks });
+  } catch (err) {
+    console.error("List forks error:", err);
+    return res.status(500).json({ error: "Failed to list forks" });
+  }
+});
+
+// GET /api/repos/:owner/:repo/archive/:branch?format=zip|tar.gz
+router.get(
+  "/:owner/:repo/archive/:branch",
+  optionalAuth,
+  requireRepoAccess("READ"),
+  async (req, res) => {
+    try {
+      const { branch } = req.params;
+      if (!isValidBranchName(branch)) {
+        return res.status(400).json({ error: "Invalid branch name" });
+      }
+      if (!hasGitRepo(req.repo.owner.username, req.repo.slug)) {
+        return res.status(404).json({ error: "Archive download requires a Git repository push" });
+      }
+
+      const format = req.query.format === "tar.gz" ? "tar.gz" : "zip";
+      const gitDir = getGitRepoPath(req.repo.owner.username, req.repo.slug);
+      const filename = `${req.repo.slug}-${branch.replace(/\//g, "-")}.${format}`;
+
+      res.setHeader(
+        "Content-Type",
+        format === "zip" ? "application/zip" : "application/gzip"
+      );
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+
+      const child = await createGitArchiveStream(gitDir, `refs/heads/${branch}`, format);
+      child.stdout.pipe(res);
+      child.stderr.on("data", (d) => console.error("Archive stderr:", d.toString()));
+      child.on("close", (code) => {
+        if (code !== 0 && !res.headersSent) {
+          res.status(404).json({ error: "Branch not found" });
+        }
+      });
+    } catch (err) {
+      console.error("Archive error:", err);
+      if (!res.headersSent) {
+        return res.status(500).json({ error: "Failed to generate archive" });
+      }
+    }
+  }
+);
 
 // PATCH /api/repos/:owner/:repo — update settings (owner only)
 router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
@@ -126,17 +309,24 @@ router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (re
     const updated = await prisma.repository.update({
       where: { id: req.repo.id },
       data,
-      include: {
-        owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
+      include: repoInclude,
     });
 
     if (data.slug && data.slug !== oldSlug) {
+      const oldGit = getGitRepoPath(ownerUsername, oldSlug);
+      const newGit = getGitRepoPath(ownerUsername, data.slug);
+      if (oldGit && newGit && fs.existsSync(oldGit) && !fs.existsSync(newGit)) {
+        fs.renameSync(oldGit, newGit);
+      }
       const oldDir = getExistingRepoDir(ownerUsername, oldSlug);
       const newDir = resolveSafeRepoPath(ownerUsername, data.slug);
       if (oldDir && newDir && fs.existsSync(oldDir) && !fs.existsSync(newDir)) {
         fs.renameSync(oldDir, newDir);
       }
+    }
+
+    if (data.defaultBranch && hasGitRepo(ownerUsername, updated.slug)) {
+      await setGitHeadBranch(getGitRepoPath(ownerUsername, updated.slug), data.defaultBranch);
     }
 
     return res.json({ repo: updated });
@@ -149,7 +339,7 @@ router.patch("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (re
   }
 });
 
-// DELETE /api/repos/:owner/:repo — delete repo & storage directory (owner only)
+// DELETE /api/repos/:owner/:repo — delete repo & storage folders (owner only)
 router.delete("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
   try {
     if (req.repo.ownerId !== req.user.id) {
@@ -162,6 +352,7 @@ router.delete("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (r
     await prisma.repository.delete({ where: { id: req.repo.id } });
 
     const candidates = [
+      getGitRepoPath(ownerUsername, slug),
       getExistingRepoDir(ownerUsername, slug),
       resolveSafeRepoPath(ownerUsername, `${slug}.git`),
     ].filter(Boolean);
@@ -179,7 +370,7 @@ router.delete("/:owner/:repo", requireAuth, requireRepoAccess("WRITE"), async (r
   }
 });
 
-// GET /api/repos/:owner/:repo/branches — merged view of DB branches + disk refs
+// GET /api/repos/:owner/:repo/branches
 router.get("/:owner/:repo/branches", optionalAuth, requireRepoAccess("READ"), async (req, res) => {
   try {
     const dbBranches = await prisma.branch.findMany({
@@ -187,8 +378,11 @@ router.get("/:owner/:repo/branches", optionalAuth, requireRepoAccess("READ"), as
       orderBy: { name: "asc" },
     });
 
-    const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
-    const diskBranches = repoDir ? listDiskBranches(repoDir) : [];
+    const ownerUsername = req.repo.owner.username;
+    const slug = req.repo.slug;
+    const diskBranches = hasGitRepo(ownerUsername, slug)
+      ? await listGitBranches(getGitRepoPath(ownerUsername, slug))
+      : listDiskBranches(getExistingRepoDir(ownerUsername, slug) || "");
 
     const byName = new Map();
     for (const b of dbBranches) {
@@ -197,9 +391,10 @@ router.get("/:owner/:repo/branches", optionalAuth, requireRepoAccess("READ"), as
     for (const d of diskBranches) {
       const existing = byName.get(d.name);
       if (!existing) {
-        byName.set(d.name, { name: d.name, commitHash: d.commitHash || null });
+        byName.set(d.name, { name: d.name, commitHash: d.commitHash || null, updatedAt: d.updatedAt || null });
       } else if (d.commitHash) {
         existing.commitHash = d.commitHash;
+        if (d.updatedAt) existing.updatedAt = d.updatedAt;
       }
     }
 
@@ -211,7 +406,7 @@ router.get("/:owner/:repo/branches", optionalAuth, requireRepoAccess("READ"), as
   }
 });
 
-// POST /api/repos/:owner/:repo/branches — create branch in DB & mirror ref to disk
+// POST /api/repos/:owner/:repo/branches
 router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), async (req, res) => {
   try {
     const rawName = String(req.body.name || "").trim();
@@ -222,12 +417,31 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
     const sourceBranch =
       String(req.body.fromBranch ?? req.body.from ?? "").trim() || req.repo.defaultBranch;
 
-    const repoDir = getExistingRepoDir(req.repo.owner.username, req.repo.slug);
-    const baseDb = await prisma.branch.findFirst({
-      where: { repoId: req.repo.id, name: sourceBranch },
-    });
-    const baseCommitHash =
-      baseDb?.commitHash || (repoDir ? readBranchCommit(repoDir, sourceBranch) : null);
+    const ownerUsername = req.repo.owner.username;
+    const slug = req.repo.slug;
+    let baseCommitHash = null;
+
+    if (hasGitRepo(ownerUsername, slug)) {
+      const gitDir = getGitRepoPath(ownerUsername, slug);
+      try {
+        const created = await createGitBranch(gitDir, rawName, sourceBranch);
+        baseCommitHash = created.commitHash;
+      } catch {
+        // Repo might be empty (no commits yet) — still allow DB branch record
+      }
+    }
+
+    if (!baseCommitHash) {
+      const repoDir = getExistingRepoDir(ownerUsername, slug);
+      const baseDb = await prisma.branch.findFirst({
+        where: { repoId: req.repo.id, name: sourceBranch },
+      });
+      baseCommitHash =
+        baseDb?.commitHash || (repoDir ? readBranchCommit(repoDir, sourceBranch) : null);
+      if (repoDir && baseCommitHash && !hasGitRepo(ownerUsername, slug)) {
+        writeBranchCommit(repoDir, rawName, baseCommitHash);
+      }
+    }
 
     const branch = await prisma.branch.create({
       data: {
@@ -237,9 +451,7 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
       },
     });
 
-    if (repoDir && baseCommitHash) {
-      writeBranchCommit(repoDir, rawName, baseCommitHash);
-    }
+    emitRepoEvent(ownerUsername, slug, "branch:created", { branch });
 
     return res.status(201).json({ branch });
   } catch (err) {
@@ -251,7 +463,7 @@ router.post("/:owner/:repo/branches", requireAuth, requireRepoAccess("WRITE"), a
   }
 });
 
-// GET /api/repos/:owner/:repo/collaborators
+// Collaborators CRUD
 router.get(
   "/:owner/:repo/collaborators",
   requireAuth,
@@ -274,7 +486,6 @@ router.get(
   }
 );
 
-// POST /api/repos/:owner/:repo/collaborators (owner only)
 router.post(
   "/:owner/:repo/collaborators",
   requireAuth,
@@ -302,9 +513,7 @@ router.post(
       }
 
       const collaborator = await prisma.collaborator.upsert({
-        where: {
-          repoId_userId: { repoId: req.repo.id, userId: targetUser.id },
-        },
+        where: { repoId_userId: { repoId: req.repo.id, userId: targetUser.id } },
         update: { role },
         create: { repoId: req.repo.id, userId: targetUser.id, role },
         include: {
@@ -320,7 +529,6 @@ router.post(
   }
 );
 
-// DELETE /api/repos/:owner/:repo/collaborators/:username (owner only)
 router.delete(
   "/:owner/:repo/collaborators/:username",
   requireAuth,
@@ -338,9 +546,7 @@ router.delete(
       }
 
       await prisma.collaborator.delete({
-        where: {
-          repoId_userId: { repoId: req.repo.id, userId: targetUser.id },
-        },
+        where: { repoId_userId: { repoId: req.repo.id, userId: targetUser.id } },
       });
 
       return res.json({ message: `Removed collaborator '${username}'` });

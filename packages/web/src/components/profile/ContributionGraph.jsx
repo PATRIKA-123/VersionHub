@@ -8,11 +8,11 @@ const MONTHS = [
 const DAY_HEADERS = ["S", "M", "T", "W", "T", "F", "S"];
 
 const HEATMAP_LEVELS = [
-  "bg-slate-200/70 border-slate-300/40",
-  "bg-violet-200 border-violet-300/60",
-  "bg-violet-400 border-violet-500/50",
-  "bg-violet-600 border-violet-700/60",
-  "bg-violet-900 border-violet-950/60",
+  "bg-slate-800/80 border-slate-700/40",
+  "bg-violet-900/90 border-violet-700/50",
+  "bg-violet-700 border-violet-500/60",
+  "bg-violet-500 border-violet-400/70",
+  "bg-sky-400 border-sky-300/80",
 ];
 
 function getLevel(count) {
@@ -98,14 +98,14 @@ export default function ContributionGraph({
 
   return (
     <div className="space-y-6">
-      <div className="space-y-5 rounded-2xl border border-white/80 bg-white/75 p-5 shadow-sm backdrop-blur-xl">
+      <div className="glass-panel space-y-5 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">
+            <h2 className="text-sm font-bold text-white">
               {totalContributions.toLocaleString()} contributions in {selectedYear}
             </h2>
-            <p className="text-[11px] text-slate-500">
-              Click a month or day to filter contribution activity below.
+            <p className="text-[11px] text-slate-400">
+              Click a month or day to inspect contribution activity.
             </p>
           </div>
 
@@ -117,10 +117,10 @@ export default function ContributionGraph({
                 setSelectedDate(null);
                 setSelectedMonth(null);
               }}
-              className="appearance-none rounded-xl border border-slate-200 bg-white py-1.5 pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-violet-500"
+              className="appearance-none rounded-xl border border-slate-700 bg-slate-900 py-1.5 pl-3 pr-8 text-xs font-medium text-slate-200 outline-none focus:border-violet-500"
             >
               {[currentYear, currentYear - 1, currentYear - 2].map((yr) => (
-                <option key={yr} value={yr}>
+                <option key={yr} value={yr} className="bg-slate-900">
                   {yr}
                 </option>
               ))}
@@ -129,7 +129,7 @@ export default function ContributionGraph({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
           {monthBlocks.map((month) => {
             const isMonthSelected = selectedMonth === month.monthIdx && !selectedDate;
             return (
@@ -137,8 +137,8 @@ export default function ContributionGraph({
                 key={month.name}
                 className={`rounded-xl border p-3 transition ${
                   isMonthSelected
-                    ? "border-violet-400 bg-violet-50/60"
-                    : "border-slate-200/70 bg-white/60"
+                    ? "border-violet-500/60 bg-violet-950/30"
+                    : "border-slate-800/80 bg-slate-900/50"
                 }`}
               >
                 <button
@@ -151,7 +151,7 @@ export default function ContributionGraph({
                   }}
                   className="mb-2 flex w-full items-center justify-between text-left"
                 >
-                  <span className="text-xs font-semibold text-slate-800 hover:text-violet-600">
+                  <span className="text-xs font-semibold text-slate-200 hover:text-violet-300">
                     {month.name.slice(0, 3)}
                   </span>
                   <span className="font-mono text-[10px] text-slate-500">
@@ -159,7 +159,7 @@ export default function ContributionGraph({
                   </span>
                 </button>
 
-                <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[9px] font-medium text-slate-400">
+                <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[9px] font-medium text-slate-500">
                   {DAY_HEADERS.map((d, i) => (
                     <span key={i}>{d}</span>
                   ))}
@@ -186,7 +186,7 @@ export default function ContributionGraph({
                           HEATMAP_LEVELS[cell.level]
                         } ${
                           isSelected
-                            ? "ring-2 ring-violet-600 ring-offset-1"
+                            ? "ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-900"
                             : "hover:scale-110"
                         }`}
                       />
@@ -198,15 +198,15 @@ export default function ContributionGraph({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>
             {selectedDate ? (
               <>
-                Filtered by <strong className="text-slate-800">{selectedDate}</strong>{" "}
+                Filtered by <strong className="text-white">{selectedDate}</strong>{" "}
                 <button
                   type="button"
                   onClick={() => setSelectedDate(null)}
-                  className="ml-1 text-violet-600 hover:underline"
+                  className="ml-1 text-violet-400 hover:underline"
                 >
                   Clear
                 </button>
@@ -214,11 +214,11 @@ export default function ContributionGraph({
             ) : selectedMonth !== null ? (
               <>
                 Filtered by{" "}
-                <strong className="text-slate-800">{MONTHS[selectedMonth]}</strong>{" "}
+                <strong className="text-white">{MONTHS[selectedMonth]}</strong>{" "}
                 <button
                   type="button"
                   onClick={() => setSelectedMonth(null)}
-                  className="ml-1 text-violet-600 hover:underline"
+                  className="ml-1 text-violet-400 hover:underline"
                 >
                   Clear
                 </button>
@@ -239,16 +239,16 @@ export default function ContributionGraph({
 
       {activities.length > 0 && (
         <div className="space-y-3">
-          <h3 className="text-sm font-bold text-slate-900">Contribution activity</h3>
+          <h3 className="text-sm font-bold text-white">Contribution activity</h3>
           {visibleActivities.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center">
-              <GitCommit className="mx-auto h-6 w-6 text-slate-400" />
-              <p className="mt-2 text-xs font-semibold text-slate-700">
+            <div className="rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 p-8 text-center">
+              <GitCommit className="mx-auto h-6 w-6 text-slate-500" />
+              <p className="mt-2 text-xs font-semibold text-slate-300">
                 No activity recorded in this period.
               </p>
             </div>
           ) : (
-            <div className="relative ml-2 space-y-4 border-l-2 border-violet-200 pl-5">
+            <div className="relative ml-2 space-y-4 border-l-2 border-violet-500/30 pl-5">
               {visibleActivities.map((act) => {
                 const Icon =
                   act.type === "repo"
@@ -257,18 +257,15 @@ export default function ContributionGraph({
                     ? GitBranch
                     : GitCommit;
                 return (
-                  <div
-                    key={act.id}
-                    className="relative rounded-2xl border border-white/80 bg-white/75 p-4 shadow-sm backdrop-blur-xl"
-                  >
-                    <span className="absolute -left-[29px] top-4 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-violet-100 text-violet-700">
+                  <div key={act.id} className="glass-panel relative rounded-2xl p-4">
+                    <span className="absolute -left-[29px] top-4 flex h-6 w-6 items-center justify-center rounded-full border-2 border-[#0d1322] bg-violet-600/30 text-violet-300">
                       <Icon className="h-3 w-3" />
                     </span>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <p className="font-medium text-slate-800">
+                      <p className="font-medium text-slate-200">
                         {act.message || `Updated ${act.repo}`}
                       </p>
-                      <span className="font-mono text-[10px] text-slate-400">
+                      <span className="font-mono text-[10px] text-slate-500">
                         {act.date?.slice(0, 10)}
                       </span>
                     </div>

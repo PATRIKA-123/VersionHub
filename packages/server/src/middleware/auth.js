@@ -4,7 +4,7 @@ import { prisma } from "../lib/prisma.js";
 import { COOKIE_NAME, JWT_SECRET, publicUserSelect } from "../lib/config.js";
 
 async function resolveUserFromRequest(req) {
-  // 1. CLI Personal Access Token (Authorization: Bearer vh_...)
+  // 1. CLI / API Personal Access Token (Authorization: Bearer vh_...)
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const rawToken = authHeader.slice(7).trim();
@@ -19,31 +19,44 @@ async function resolveUserFromRequest(req) {
     if (!accessToken) {
       return { error: "Invalid access token" };
     }
+    if (accessToken.expiresAt && new Date(accessToken.expiresAt) < new Date()) {
+      return { error: "Access token has expired" };
+    }
 
-    prisma.accessToken
-      .update({
-        where: { id: accessToken.id },
-        data: { lastUsedAt: new Date() },
-      })
-      .catch(() => {});
+    // Update lastUsedAt asynchronously without overlapping active connection query
+    setImmediate(() => {
+      prisma.accessToken
+        .update({
+          where: { id: accessToken.id },
+          data: { lastUsedAt: new Date() },
+        })
+        .catch(() => {});
+    });
 
-    return { user: accessToken.user, authType: "token" };
+    return {
+      user: accessToken.user,
+      authType: "token",
+      tokenScopes: accessToken.scopes?.length ? accessToken.scopes : ["repo:read", "repo:write"],
+    };
   }
 
   // 2. Browser JWT Cookie (vh_session)
   const cookieToken = req.cookies?.[COOKIE_NAME];
   if (!cookieToken) {
-    return { user: null, authType: null };
+    return { user: null, authType: null, tokenScopes: null };
   }
 
   try {
     const payload = jwt.verify(cookieToken, JWT_SECRET);
+    if (payload.type === "2fa_challenge") {
+      return { error: "Two-factor verification required" };
+    }
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
       select: publicUserSelect,
     });
     if (!user) return { error: "User no longer exists" };
-    return { user, authType: "cookie" };
+    return { user, authType: "cookie", tokenScopes: ["*"] };
   } catch {
     return { error: "Invalid or expired session" };
   }
@@ -60,6 +73,7 @@ export async function requireAuth(req, res, next) {
     }
     req.user = result.user;
     req.authType = result.authType;
+    req.tokenScopes = result.tokenScopes;
     return next();
   } catch {
     return res.status(401).json({ error: "Invalid or expired session" });
@@ -72,13 +86,30 @@ export async function optionalAuth(req, _res, next) {
     if (result.user) {
       req.user = result.user;
       req.authType = result.authType;
+      req.tokenScopes = result.tokenScopes;
     } else {
       req.user = null;
       req.authType = null;
+      req.tokenScopes = null;
     }
   } catch {
     req.user = null;
     req.authType = null;
+    req.tokenScopes = null;
   }
   return next();
+}
+
+export function requireScope(scope) {
+  return (req, res, next) => {
+    if (req.authType === "cookie" || req.tokenScopes?.includes("*")) {
+      return next();
+    }
+    if (req.tokenScopes?.includes(scope)) {
+      return next();
+    }
+    return res.status(403).json({
+      error: `Access token is missing required scope '${scope}'`,
+    });
+  };
 }

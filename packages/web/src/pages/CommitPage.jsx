@@ -19,8 +19,8 @@ function DiffText({ line }) {
   if (!line.parts) return <span>{line.text}</span>;
   const highlightClass =
     line.type === "add"
-      ? "bg-emerald-200/80 text-emerald-950 rounded px-0.5"
-      : "bg-rose-200/80 text-rose-950 rounded px-0.5";
+      ? "bg-emerald-500/30 text-emerald-200 rounded px-0.5"
+      : "bg-rose-500/30 text-rose-200 rounded px-0.5";
 
   return (
     <span>
@@ -70,6 +70,16 @@ export default function CommitPage({ user }) {
       .details(owner, repo, hash)
       .then(({ data }) => {
         if (!active) return;
+        const groupedComments = {};
+        for (const c of data?.comments ?? []) {
+          const key = `${c.filePath}:${c.lineNumber ?? 0}`;
+          if (!groupedComments[key]) groupedComments[key] = [];
+          groupedComments[key].push({
+            author: c.author?.displayName || c.author?.username || "Reviewer",
+            text: c.text,
+          });
+        }
+        setComments(groupedComments);
         setCommitState({
           key: fetchKey,
           commit: data?.commit || null,
@@ -107,18 +117,43 @@ export default function CommitPage({ user }) {
     setCollapsed((prev) => ({ ...prev, [path]: !prev[path] }));
   };
 
-  const submitComment = (key) => {
-    if (!commentText.trim()) return;
-    setComments((prev) => ({
-      ...prev,
-      [key]: [
-        ...(prev[key] || []),
-        {
-          author: user?.displayName || user?.username || "Reviewer",
-          text: commentText.trim(),
-        },
-      ],
-    }));
+  const submitComment = async (key, filePath, lineNumber) => {
+    const text = commentText.trim();
+    if (!text) return;
+    try {
+      const { data } = await commitApi.addComment(owner, repo, hash, {
+        filePath,
+        lineNumber,
+        text,
+      });
+      const saved = data?.comment;
+      setComments((prev) => ({
+        ...prev,
+        [key]: [
+          ...(prev[key] || []),
+          {
+            author:
+              saved?.author?.displayName ||
+              saved?.author?.username ||
+              user?.displayName ||
+              user?.username ||
+              "Reviewer",
+            text: saved?.text || text,
+          },
+        ],
+      }));
+    } catch {
+      setComments((prev) => ({
+        ...prev,
+        [key]: [
+          ...(prev[key] || []),
+          {
+            author: user?.displayName || user?.username || "Reviewer",
+            text,
+          },
+        ],
+      }));
+    }
     setCommentText("");
     setCommentKey(null);
   };
@@ -134,22 +169,16 @@ export default function CommitPage({ user }) {
 
   return (
     <div className="space-y-5">
-      <nav className="flex items-center gap-1.5 text-xs text-slate-500">
-        <Link
-          to={`/${owner}/${repo}`}
-          className="transition hover:text-violet-700"
-        >
+      <nav className="flex items-center gap-1.5 text-xs text-slate-400">
+        <Link to={`/${owner}/${repo}`} className="transition hover:text-violet-300">
           {owner}/{repo}
         </Link>
-        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-        <Link
-          to={`/${owner}/${repo}/commits`}
-          className="transition hover:text-violet-700"
-        >
+        <ChevronRight className="h-3.5 w-3.5 text-slate-600" />
+        <Link to={`/${owner}/${repo}/commits`} className="transition hover:text-violet-300">
           Commits
         </Link>
-        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-        <span className="font-mono font-medium text-violet-700">
+        <ChevronRight className="h-3.5 w-3.5 text-slate-600" />
+        <span className="font-mono font-medium text-violet-300">
           {commitId.slice(0, 7)}
         </span>
       </nav>
@@ -157,7 +186,7 @@ export default function CommitPage({ user }) {
       {commitError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+          className="flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
         >
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{commitError}</span>
@@ -165,23 +194,23 @@ export default function CommitPage({ user }) {
       )}
 
       {loadingCommit ? (
-        <div className="rounded-2xl border border-white/80 bg-white/75 p-8 text-center text-sm text-slate-500">
+        <div className="glass-panel rounded-2xl p-8 text-center text-sm text-slate-400">
           Loading commit details...
         </div>
       ) : (
-        <div className="rounded-2xl border border-white/80 bg-white/75 p-5 shadow-lg shadow-slate-900/[0.04] backdrop-blur-xl">
+        <div className="glass-panel rounded-2xl p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="max-w-2xl">
-              <h2 className="text-lg font-bold tracking-tight text-slate-900">
+              <h2 className="text-lg font-bold tracking-tight text-white">
                 {effectiveCommit?.message || `Commit ${commitId.slice(0, 7)}`}
               </h2>
               {effectiveCommit?.description && (
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
                   {effectiveCommit.description}
                 </p>
               )}
-              <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                <span className="inline-flex items-center gap-2 font-medium text-slate-800">
+              <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                <span className="inline-flex items-center gap-2 font-medium text-slate-200">
                   <Avatar name={authorName} size="sm" />
                   {authorName}
                 </span>
@@ -194,7 +223,7 @@ export default function CommitPage({ user }) {
                     </span>
                   </>
                 )}
-                <span className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 font-mono text-[11px] text-violet-700">
+                <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 font-mono text-[11px] text-violet-300">
                   <GitBranch className="h-3 w-3" />
                   {branch}
                 </span>
@@ -204,10 +233,10 @@ export default function CommitPage({ user }) {
                     onClick={() =>
                       navigate(`/${owner}/${repo}/commit/${effectiveCommit.parent}`)
                     }
-                    className="inline-flex items-center gap-1 text-slate-500 transition hover:text-violet-700"
+                    className="inline-flex items-center gap-1 text-slate-400 transition hover:text-violet-300"
                   >
                     <span>Parent</span>
-                    <span className="font-mono font-medium text-violet-600">
+                    <span className="font-mono font-medium text-sky-400">
                       {effectiveCommit.parent.slice(0, 7)}
                     </span>
                   </button>
@@ -218,14 +247,14 @@ export default function CommitPage({ user }) {
 
             <div className="flex shrink-0 flex-col items-end gap-2.5">
               <HashChip hash={commitId} />
-              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-1.5 text-xs font-medium shadow-sm">
-                <span className="text-slate-600">
+              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium">
+                <span className="text-slate-300">
                   {effectiveCommit?.stats?.files ?? changedFiles.length} files changed
                 </span>
-                <span className="font-mono font-semibold text-emerald-600">
+                <span className="font-mono font-semibold text-emerald-400">
                   +{effectiveCommit?.stats?.additions ?? 0}
                 </span>
-                <span className="font-mono font-semibold text-rose-600">
+                <span className="font-mono font-semibold text-rose-400">
                   −{effectiveCommit?.stats?.deletions ?? 0}
                 </span>
               </div>
@@ -235,27 +264,26 @@ export default function CommitPage({ user }) {
       )}
 
       {changedFiles.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-10 text-center backdrop-blur-xl">
-          <GitCommit className="mx-auto h-7 w-7 text-violet-500" />
-          <p className="mt-2 text-sm font-semibold text-slate-800">
+        <div className="rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 p-10 text-center">
+          <GitCommit className="mx-auto h-7 w-7 text-violet-400" />
+          <p className="mt-2 text-sm font-semibold text-slate-100">
             No file diffs available for this commit
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Once the backend exposes a commit diff endpoint, changed files and
-            line-by-line hunks will appear here.
+          <p className="mt-1 text-xs text-slate-400">
+            Changed files and line-by-line hunks appear here when tree diffs exist.
           </p>
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/80 bg-white/75 px-4 py-2.5 shadow-sm backdrop-blur-xl">
-            <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-xs">
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950/70 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setViewMode("unified")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
                   viewMode === "unified"
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Rows3 className="h-3.5 w-3.5" />
@@ -266,8 +294,8 @@ export default function CommitPage({ user }) {
                 onClick={() => setViewMode("split")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
                   viewMode === "split"
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5" />
@@ -278,7 +306,7 @@ export default function CommitPage({ user }) {
             <button
               type="button"
               onClick={toggleAll}
-              className="btn-light inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-violet-400 hover:text-violet-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-violet-500/50"
             >
               <ChevronsUpDown className="h-3.5 w-3.5" />
               {allCollapsed ? "Expand all" : "Collapse all"}
@@ -286,11 +314,11 @@ export default function CommitPage({ user }) {
           </div>
 
           <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-            <aside className="overflow-hidden rounded-2xl border border-white/80 bg-white/75 shadow-sm backdrop-blur-xl lg:sticky lg:top-20 lg:col-span-3">
-              <div className="border-b border-slate-200/70 px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <aside className="glass-panel overflow-hidden rounded-2xl lg:sticky lg:top-20 lg:col-span-3">
+              <div className="border-b border-slate-800/80 px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Changed files ({changedFiles.length})
               </div>
-              <div className="divide-y divide-slate-200/60">
+              <div className="divide-y divide-slate-800/70">
                 {changedFiles.map((file) => {
                   const selected = activeFile === file.path;
                   return (
@@ -303,23 +331,19 @@ export default function CommitPage({ user }) {
                       }}
                       className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition ${
                         selected
-                          ? "border-l-2 border-violet-600 bg-violet-50/80 font-medium text-slate-900"
-                          : "text-slate-600 hover:bg-white/90"
+                          ? "border-l-2 border-violet-500 bg-violet-500/10 font-medium text-white"
+                          : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-amber-100 font-mono text-[10px] font-bold text-amber-700">
+                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-amber-500/15 font-mono text-[10px] font-bold text-amber-300">
                           {file.status || "M"}
                         </span>
                         <span className="truncate font-mono">{file.path}</span>
                       </div>
                       <span className="shrink-0 font-mono text-[11px]">
-                        <span className="text-emerald-600">
-                          +{file.additions ?? 0}
-                        </span>{" "}
-                        <span className="text-rose-600">
-                          −{file.deletions ?? 0}
-                        </span>
+                        <span className="text-emerald-400">+{file.additions ?? 0}</span>{" "}
+                        <span className="text-rose-400">−{file.deletions ?? 0}</span>
                       </span>
                     </button>
                   );
@@ -331,14 +355,11 @@ export default function CommitPage({ user }) {
               {changedFiles.map((file) => {
                 const isCollapsed = !!collapsed[file.path];
                 return (
-                  <div
-                    key={file.path}
-                    className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-sm backdrop-blur-xl"
-                  >
+                  <div key={file.path} className="glass-panel overflow-hidden rounded-2xl">
                     <button
                       type="button"
                       onClick={() => toggleFile(file.path)}
-                      className="flex w-full items-center justify-between gap-3 border-b border-slate-200/70 bg-slate-50/80 px-4 py-3 text-left"
+                      className="flex w-full items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/70 px-4 py-3 text-left"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         {isCollapsed ? (
@@ -346,27 +367,23 @@ export default function CommitPage({ user }) {
                         ) : (
                           <ChevronDown className="h-4 w-4 text-slate-400" />
                         )}
-                        <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-amber-100 font-mono text-[11px] font-bold text-amber-700">
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-amber-500/15 font-mono text-[11px] font-bold text-amber-300">
                           {file.status || "M"}
                         </span>
-                        <span className="truncate font-mono text-xs font-semibold text-slate-800">
+                        <span className="truncate font-mono text-xs font-semibold text-slate-100">
                           {file.path}
                         </span>
                       </div>
                       <span className="shrink-0 font-mono text-xs">
-                        <span className="text-emerald-600">
-                          +{file.additions ?? 0}
-                        </span>{" "}
-                        <span className="text-rose-600">
-                          −{file.deletions ?? 0}
-                        </span>
+                        <span className="text-emerald-400">+{file.additions ?? 0}</span>{" "}
+                        <span className="text-rose-400">−{file.deletions ?? 0}</span>
                       </span>
                     </button>
 
                     {!isCollapsed && (
-                      <div className="overflow-x-auto bg-white font-mono text-xs leading-6">
+                      <div className="overflow-x-auto bg-[#060911] font-mono text-xs leading-6">
                         {file.hunk && (
-                          <div className="border-b border-violet-100 bg-violet-50/80 px-4 py-1 text-[11px] text-violet-700">
+                          <div className="border-b border-slate-800/80 bg-violet-500/10 px-4 py-1 text-[11px] text-violet-300">
                             {file.hunk}
                           </div>
                         )}
@@ -377,10 +394,10 @@ export default function CommitPage({ user }) {
                               const key = `${file.path}:${idx}`;
                               const rowBg =
                                 line.type === "add"
-                                  ? "bg-emerald-50/90 text-emerald-900"
+                                  ? "bg-emerald-500/10 text-emerald-200"
                                   : line.type === "del"
-                                  ? "bg-rose-50/90 text-rose-900"
-                                  : "text-slate-700";
+                                  ? "bg-rose-500/10 text-rose-200"
+                                  : "text-slate-300";
                               const marker =
                                 line.type === "add"
                                   ? "+"
@@ -391,10 +408,10 @@ export default function CommitPage({ user }) {
                               return (
                                 <div key={key}>
                                   <div className={`group flex items-stretch ${rowBg}`}>
-                                    <span className="w-10 shrink-0 select-none px-2 text-right text-slate-400">
+                                    <span className="w-10 shrink-0 select-none px-2 text-right text-slate-500">
                                       {line.oldNum ?? ""}
                                     </span>
-                                    <span className="w-10 shrink-0 select-none border-r border-slate-200/80 px-2 text-right text-slate-400">
+                                    <span className="w-10 shrink-0 select-none border-r border-slate-800 px-2 text-right text-slate-500">
                                       {line.newNum ?? ""}
                                     </span>
                                     <div className="relative flex-1 whitespace-pre px-3">
@@ -416,39 +433,35 @@ export default function CommitPage({ user }) {
                                   {(comments[key] || []).map((c, cIdx) => (
                                     <div
                                       key={cIdx}
-                                      className="border-y border-slate-200 bg-slate-50 px-6 py-2 font-sans text-xs"
+                                      className="border-y border-slate-800 bg-slate-900/90 px-6 py-2 font-sans text-xs"
                                     >
-                                      <span className="font-semibold text-slate-900">
+                                      <span className="font-semibold text-white">
                                         {c.author}
                                       </span>{" "}
-                                      <span className="text-slate-600">
-                                        {c.text}
-                                      </span>
+                                      <span className="text-slate-300">{c.text}</span>
                                     </div>
                                   ))}
 
                                   {commentKey === key && (
-                                    <div className="flex items-center gap-2 border-y border-violet-200 bg-violet-50/50 p-3 font-sans">
+                                    <div className="flex items-center gap-2 border-y border-violet-500/30 bg-violet-950/30 p-3 font-sans">
                                       <input
                                         autoFocus
                                         value={commentText}
-                                        onChange={(e) =>
-                                          setCommentText(e.target.value)
-                                        }
-                                        placeholder="Leave a review comment on this line..."
-                                        className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-violet-500"
+                                        onChange={(e) => setCommentText(e.target.value)}
+                                        placeholder="Leave a review comment on this line (local session)..."
+                                        className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-violet-500"
                                       />
                                       <button
                                         type="button"
-                                        onClick={() => submitComment(key)}
-                                        className="btn-light inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-500"
+                                        onClick={() => submitComment(key, file.path, idx)}
+                                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
                                       >
                                         <Send className="h-3 w-3" /> Comment
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setCommentKey(null)}
-                                        className="px-2 text-xs text-slate-500 hover:text-slate-800"
+                                        className="px-2 text-xs text-slate-400 hover:text-slate-200"
                                       >
                                         Cancel
                                       </button>
@@ -459,7 +472,7 @@ export default function CommitPage({ user }) {
                             })}
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 divide-x divide-slate-200/80">
+                          <div className="grid grid-cols-2 divide-x divide-slate-800">
                             <div>
                               {(file.lines || [])
                                 .filter((l) => l.type !== "add")
@@ -468,11 +481,11 @@ export default function CommitPage({ user }) {
                                     key={i}
                                     className={`flex whitespace-pre px-2 ${
                                       line.type === "del"
-                                        ? "bg-rose-50/90 text-rose-900"
-                                        : "text-slate-600"
+                                        ? "bg-rose-500/10 text-rose-200"
+                                        : "text-slate-300"
                                     }`}
                                   >
-                                    <span className="w-8 shrink-0 pr-2 text-right text-slate-400">
+                                    <span className="w-8 shrink-0 pr-2 text-right text-slate-500">
                                       {line.oldNum}
                                     </span>
                                     <span className="truncate">
@@ -489,11 +502,11 @@ export default function CommitPage({ user }) {
                                     key={i}
                                     className={`flex whitespace-pre px-2 ${
                                       line.type === "add"
-                                        ? "bg-emerald-50/90 text-emerald-900"
-                                        : "text-slate-600"
+                                        ? "bg-emerald-500/10 text-emerald-200"
+                                        : "text-slate-300"
                                     }`}
                                   >
-                                    <span className="w-8 shrink-0 pr-2 text-right text-slate-400">
+                                    <span className="w-8 shrink-0 pr-2 text-right text-slate-500">
                                       {line.newNum}
                                     </span>
                                     <span className="truncate">

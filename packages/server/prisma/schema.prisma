@@ -12,43 +12,236 @@ enum CollaboratorRole {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  username     String   @unique
-  email        String   @unique
-  passwordHash String?
-  googleId     String?  @unique
-  displayName  String?
-  bio          String?
-  location     String?
-  website      String?
-  avatarUrl    String?
-  createdAt    DateTime @default(now())
+  id                   String    @id @default(cuid())
+  username             String    @unique
+  email                String    @unique
+  passwordHash         String?
+  googleId             String?   @unique
+  displayName          String?
+  bio                  String?
+  location             String?
+  website              String?
+  avatarUrl            String?
+  techStack            String[]  @default([])
+  preferences          Json?
+  emailVerifiedAt      DateTime?
+  twoFactorEnabled     Boolean   @default(false)
+  twoFactorSecret      String?
+  twoFactorBackupCodes String[]  @default([])
+  createdAt            DateTime  @default(now())
 
-  repositories   Repository[]
-  collaborations Collaborator[]
-  commits        Commit[]
-  reviews        Review[]
-  comments       Comment[]
-  tokens         AccessToken[]
+  repositories      Repository[]
+  orgMemberships    OrgMember[]
+  teamMemberships   TeamMember[]
+  collaborations    Collaborator[]
+  commits           Commit[]
+  commitComments    CommitComment[]
+  reviews           Review[]
+  reviewDecisions   ReviewDecision[]
+  comments          Comment[]
+  issues            Issue[]
+  issueComments     IssueComment[]
+  discussions       Discussion[]
+  discussionReplies DiscussionReply[]
+  discussionUpvotes DiscussionUpvote[]
+  notifications     Notification[]
+  stars             RepoStar[]
+  watches           RepoWatch[]
+  emailTokens       EmailToken[]
+  tokens            AccessToken[]
+}
+
+model EmailToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String    // "VERIFY_EMAIL" | "RESET_PASSWORD"
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  avatarUrl   String?
+  website     String?
+  createdAt   DateTime @default(now())
+
+  members      OrgMember[]
+  teams        Team[]
+  repositories Repository[]
+}
+
+model OrgMember {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      String       @default("MEMBER") // "OWNER" | "ADMIN" | "MEMBER"
+  createdAt DateTime     @default(now())
+
+  @@unique([orgId, userId])
+}
+
+model Team {
+  id          String       @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String
+  description String?
+  createdAt   DateTime     @default(now())
+
+  members TeamMember[]
+
+  @@unique([orgId, slug])
+}
+
+model TeamMember {
+  id        String   @id @default(cuid())
+  teamId    String
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([teamId, userId])
 }
 
 model Repository {
-  id            String   @id @default(cuid())
-  ownerId       String
-  owner         User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  name          String
-  slug          String
-  description   String?
-  isPublic      Boolean  @default(false)
-  defaultBranch String   @default("main")
-  createdAt     DateTime @default(now())
+  id               String        @id @default(cuid())
+  ownerId          String
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  orgId            String?
+  org              Organization? @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  name             String
+  slug             String
+  description      String?
+  isPublic         Boolean       @default(false)
+  defaultBranch    String        @default("main")
+  forkedFromId     String?
+  forkedFrom       Repository?   @relation("RepositoryForks", fields: [forkedFromId], references: [id], onDelete: SetNull)
+  forks            Repository[]  @relation("RepositoryForks")
+  nextReviewNumber Int           @default(1)
+  createdAt        DateTime      @default(now())
 
-  collaborators Collaborator[]
-  branches      Branch[]
-  commits       Commit[]
-  reviews       Review[]
+  collaborators     Collaborator[]
+  branches          Branch[]
+  branchProtections BranchProtection[]
+  commits           Commit[]
+  commitComments    CommitComment[]
+  commitStatuses    CommitStatus[]
+  workflowRuns      WorkflowRun[]
+  webhooks          Webhook[]
+  stars             RepoStar[]
+  watches           RepoWatch[]
+  reviews           Review[]
+  sourceReviews     Review[]           @relation("ReviewSourceRepo")
+  issues            Issue[]
+  discussions       Discussion[]
 
   @@unique([ownerId, slug])
+  @@unique([orgId, slug])
+}
+
+model BranchProtection {
+  id                    String     @id @default(cuid())
+  repoId                String
+  repo                  Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  pattern               String
+  requirePr             Boolean    @default(false)
+  requiredApprovals     Int        @default(0)
+  requireStatusChecks   Boolean    @default(false)
+  requiredCheckContexts String[]   @default([])
+  allowForcePush        Boolean    @default(false)
+  allowDeletion         Boolean    @default(false)
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  @@unique([repoId, pattern])
+}
+
+model Webhook {
+  id        String     @id @default(cuid())
+  repoId    String
+  repo      Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  url       String
+  secret    String
+  events    String[]   @default(["push", "review.opened", "review.merged"])
+  active    Boolean    @default(true)
+  createdAt DateTime   @default(now())
+
+  deliveries WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id           String   @id @default(cuid())
+  webhookId    String
+  webhook      Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  event        String
+  payload      Json
+  statusCode   Int?
+  responseBody String?
+  success      Boolean
+  deliveredAt  DateTime @default(now())
+}
+
+model CommitStatus {
+  id          String     @id @default(cuid())
+  repoId      String
+  repo        Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  commitHash  String
+  context     String
+  state       String     // "pending" | "success" | "failure" | "error"
+  description String?
+  targetUrl   String?
+  updatedAt   DateTime   @updatedAt
+
+  @@unique([repoId, commitHash, context])
+}
+
+model WorkflowRun {
+  id         Int        @id @default(autoincrement())
+  repoId     String
+  repo       Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  commitHash String
+  branch     String
+  name       String
+  status     String     @default("queued") // "queued" | "in_progress" | "success" | "failure" | "cancelled"
+  trigger    String     @default("push")
+  steps      Json
+  logs       String     @default("")
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime   @default(now())
+}
+
+model RepoStar {
+  id        String     @id @default(cuid())
+  repoId    String
+  repo      Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([repoId, userId])
+}
+
+model RepoWatch {
+  id        String     @id @default(cuid())
+  repoId    String
+  repo      Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mode      String     @default("all") // "all" | "participating" | "ignore"
+  createdAt DateTime   @default(now())
+
+  @@unique([repoId, userId])
 }
 
 model Collaborator {
@@ -89,34 +282,154 @@ model Commit {
   @@unique([repoId, hash])
 }
 
-model Review {
-  id           Int        @id @default(autoincrement())
-  repoId       String
-  repo         Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  authorId     String
-  author       User       @relation(fields: [authorId], references: [id])
-  title        String
-  description  String?
-  sourceBranch String
-  targetBranch String     @default("main")
-  status       String     @default("OPEN") // "OPEN" | "MERGED" | "CLOSED"
-  mergedAt     DateTime?
-  mergedById   String?
-  createdAt    DateTime   @default(now())
-
-  comments Comment[]
+model CommitComment {
+  id         String     @id @default(cuid())
+  repoId     String
+  repo       Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  commitHash String
+  authorId   String
+  author     User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  filePath   String
+  lineNumber Int?
+  text       String
+  createdAt  DateTime   @default(now())
 }
 
-model Comment {
+model Review {
+  id              Int         @id @default(autoincrement())
+  number          Int         @default(1)
+  repoId          String
+  repo            Repository  @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  sourceRepoId    String?
+  sourceRepo      Repository? @relation("ReviewSourceRepo", fields: [sourceRepoId], references: [id], onDelete: SetNull)
+  authorId        String
+  author          User        @relation(fields: [authorId], references: [id])
+  title           String
+  description     String?
+  sourceBranch    String
+  targetBranch    String      @default("main")
+  headCommitHash  String?
+  baseCommitHash  String?
+  mergeCommitHash String?
+  mergeStrategy   String?
+  isDraft         Boolean     @default(false)
+  status          String      @default("OPEN") // "OPEN" | "MERGED" | "CLOSED"
+  mergedAt        DateTime?
+  mergedById      String?
+  createdAt       DateTime    @default(now())
+
+  comments  Comment[]
+  decisions ReviewDecision[]
+
+  @@unique([repoId, number])
+}
+
+model ReviewDecision {
   id         String   @id @default(cuid())
   reviewId   Int
   review     Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
   authorId   String
-  author     User     @relation(fields: [authorId], references: [id])
-  file       String?
-  lineNumber Int?
-  text       String
+  author     User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  state      String   // "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED"
+  body       String?
+  commitHash String?
   createdAt  DateTime @default(now())
+}
+
+model Comment {
+  id           String    @id @default(cuid())
+  reviewId     Int
+  review       Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User      @relation(fields: [authorId], references: [id])
+  parentId     String?
+  parent       Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies      Comment[] @relation("CommentReplies")
+  file         String?
+  lineNumber   Int?
+  side         String?   // "old" | "new"
+  commitHash   String?
+  text         String
+  resolved     Boolean   @default(false)
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+model Issue {
+  id        Int            @id @default(autoincrement())
+  repoId    String
+  repo      Repository     @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  status    String         @default("OPEN") // "OPEN" | "CLOSED"
+  labels    String[]       @default([])
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  comments IssueComment[]
+}
+
+model IssueComment {
+  id        String   @id @default(cuid())
+  issueId   Int
+  issue     Issue    @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  text      String
+  createdAt DateTime @default(now())
+}
+
+model Discussion {
+  id        Int                @id @default(autoincrement())
+  repoId    String
+  repo      Repository         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User               @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  category  String             @default("General")
+  title     String
+  body      String
+  pinned    Boolean            @default(false)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  replies DiscussionReply[]
+  upvotes DiscussionUpvote[]
+}
+
+model DiscussionReply {
+  id           String     @id @default(cuid())
+  discussionId Int
+  discussion   Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  text         String
+  createdAt    DateTime   @default(now())
+}
+
+model DiscussionUpvote {
+  id           String     @id @default(cuid())
+  discussionId Int
+  discussion   Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([discussionId, userId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  detail    String
+  type      String   @default("system")
+  link      String?
+  unread    Boolean  @default(true)
+  createdAt DateTime @default(now())
 }
 
 model AccessToken {
@@ -124,7 +437,10 @@ model AccessToken {
   userId     String
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   name       String
+  prefix     String?
   tokenHash  String    @unique
+  scopes     String[]  @default(["repo:read", "repo:write"])
+  expiresAt  DateTime?
   lastUsedAt DateTime?
   createdAt  DateTime  @default(now())
 }
