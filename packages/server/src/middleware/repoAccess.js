@@ -1,16 +1,20 @@
 import { prisma } from "../lib/prisma.js";
+
 export function requireRepoAccess(requiredRole = "READ") {
   return async (req, res, next) => {
     try {
       const { owner, repo } = req.params;
+      if (!owner || !repo) {
+        return res.status(400).json({ error: "Owner and repository are required" });
+      }
 
       const repository = await prisma.repository.findFirst({
         where: {
-          slug: repo.toLowerCase(),
-          owner: { username: owner },
+          slug: { equals: repo, mode: "insensitive" },
+          owner: { username: { equals: owner, mode: "insensitive" } },
         },
         include: {
-          owner: { select: { id: true, username: true } },
+          owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
           collaborators: req.user
             ? { where: { userId: req.user.id }, select: { role: true } }
             : false,
@@ -21,28 +25,34 @@ export function requireRepoAccess(requiredRole = "READ") {
         return res.status(404).json({ error: "Repository not found" });
       }
 
-      const isOwner = req.user && repository.ownerId === req.user.id;
+      const isOwner = Boolean(req.user && repository.ownerId === req.user.id);
       const collabRole = repository.collaborators?.[0]?.role || null;
 
-      // Owner always has full access
       if (isOwner) {
         req.repo = repository;
         req.repoRole = "OWNER";
         return next();
       }
 
-      // Check READ access
       if (requiredRole === "READ") {
         if (repository.isPublic || collabRole === "READ" || collabRole === "WRITE") {
           req.repo = repository;
           req.repoRole = collabRole || "PUBLIC";
           return next();
         }
-        return res.status(403).json({ error: "Access denied to private repository" });
+        return res
+          .status(req.user ? 403 : 401)
+          .json({
+            error: req.user
+              ? "Access denied to private repository"
+              : "Authentication required",
+          });
       }
 
-      // Check WRITE access
       if (requiredRole === "WRITE") {
+        if (!req.user) {
+          return res.status(401).json({ error: "Authentication required" });
+        }
         if (collabRole === "WRITE") {
           req.repo = repository;
           req.repoRole = "WRITE";
@@ -53,6 +63,7 @@ export function requireRepoAccess(requiredRole = "READ") {
 
       return res.status(403).json({ error: "Forbidden" });
     } catch (err) {
+      console.error("Repo access error:", err);
       return res.status(500).json({ error: "Failed to verify repository access" });
     }
   };

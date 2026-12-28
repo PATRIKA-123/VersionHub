@@ -5,24 +5,25 @@ import { requireAuth } from "../middleware/auth.js";
 
 const router = express.Router();
 
-// Helper: hash raw token with SHA-256 before storing or comparing
 function hashToken(rawToken) {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
-// GET /api/tokens — list current user's tokens (never returns raw token or hash)
+const tokenSelect = {
+  id: true,
+  name: true,
+  lastUsedAt: true,
+  createdAt: true,
+};
+
+// GET /api/tokens
 router.get("/", requireAuth, async (req, res) => {
   try {
     const tokens = await prisma.accessToken.findMany({
       where: { userId: req.user.id },
       orderBy: { createdAt: "desc" },
-      select: {
-        id: true,
-        name: true,
-        createdAt: true,
-      },
+      select: tokenSelect,
     });
-
     return res.json({ tokens });
   } catch (err) {
     console.error("List tokens error:", err);
@@ -30,11 +31,11 @@ router.get("/", requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/tokens — generate a new Personal Access Token (shown only once)
+// POST /api/tokens
 router.post("/", requireAuth, async (req, res) => {
   try {
     const { name } = req.body;
-    if (!name || !name.trim()) {
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ error: "Token name is required" });
     }
 
@@ -44,19 +45,15 @@ router.post("/", requireAuth, async (req, res) => {
     const token = await prisma.accessToken.create({
       data: {
         userId: req.user.id,
-        name: name.trim(),
+        name: String(name).trim().slice(0, 100),
         tokenHash,
       },
-      select: {
-        id: true,
-        name: true,
-        createdAt: true,
-      },
+      select: tokenSelect,
     });
 
     return res.status(201).json({
       token,
-      plainToken: rawToken, // display once on frontend
+      plainToken: rawToken,
     });
   } catch (err) {
     console.error("Create token error:", err);
@@ -64,7 +61,7 @@ router.post("/", requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/tokens/:id — revoke a token (owner only)
+// DELETE /api/tokens/:id
 router.delete("/:id", requireAuth, async (req, res) => {
   try {
     const existing = await prisma.accessToken.findUnique({
@@ -75,10 +72,7 @@ router.delete("/:id", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Token not found" });
     }
 
-    await prisma.accessToken.delete({
-      where: { id: req.params.id },
-    });
-
+    await prisma.accessToken.delete({ where: { id: req.params.id } });
     return res.json({ ok: true, message: "Token revoked" });
   } catch (err) {
     console.error("Delete token error:", err);

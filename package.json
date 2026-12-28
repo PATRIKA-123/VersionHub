@@ -1,13 +1,22 @@
 {
   "name": "versionhub",
   "version": "1.0.0",
-  "main": "index.js",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/engine",
+    "packages/cli"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev:server": "npm --prefix packages/server run dev",
+    "start:server": "npm --prefix packages/server run start",
+    "dev:web": "npm --prefix packages/web run dev",
+    "build:web": "npm --prefix packages/web run build",
+    "lint:web": "npm --prefix packages/web run lint",
+    "vh": "node packages/cli/bin/vh.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
-  "description": ""
+  "description": "VersionHub monorepo (engine, CLI, server, web)"
 }

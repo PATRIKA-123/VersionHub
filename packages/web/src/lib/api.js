@@ -12,12 +12,23 @@ export const authApi = {
   me: () => api.get("/auth/me"),
   login: (data) => api.post("/auth/login", data),
   register: (data) => api.post("/auth/register", data),
-  google: (credential) => api.post("/auth/google", { credential }),
+  google: (payload) =>
+    api.post(
+      "/auth/google",
+      typeof payload === "string" ? { accessToken: payload } : payload
+    ),
   updateProfile: (data) => api.patch("/auth/profile", data),
   logout: () => api.post("/auth/logout"),
 };
 
-// Repos & Phase 1 Explorer
+// Users & Public Profiles
+export const userApi = {
+  contributions: (username) =>
+    api.get(`/users/${encodeURIComponent(username)}/contributions`),
+  repos: (username) => api.get(`/users/${encodeURIComponent(username)}/repos`),
+};
+
+// Repos & Explorer
 export const repoApi = {
   list: () => api.get("/repos"),
   create: (data) => api.post("/repos", data),
@@ -25,11 +36,18 @@ export const repoApi = {
   update: (owner, repo, data) => api.patch(`/repos/${owner}/${repo}`, data),
   remove: (owner, repo) => api.delete(`/repos/${owner}/${repo}`),
   branches: (owner, repo) => api.get(`/repos/${owner}/${repo}/branches`),
-  createBranch: (owner, repo, data) => api.post(`/repos/${owner}/${repo}/branches`, data),
-  commits: (owner, repo, branch) => api.get(`/repos/${owner}/${repo}/commits/${branch}`),
-  tree: (owner, repo, branch) => api.get(`/repos/${owner}/${repo}/tree/${branch}`),
+  createBranch: (owner, repo, data) =>
+    api.post(`/repos/${owner}/${repo}/branches`, data),
+  commits: (owner, repo, branch) =>
+    api.get(`/repos/${owner}/${repo}/commits`, {
+      params: branch ? { branch } : undefined,
+    }),
+  tree: (owner, repo, branch) =>
+    api.get(`/repos/${owner}/${repo}/tree/${encodeURIComponent(branch)}`),
   blob: (owner, repo, hash) => api.get(`/repos/${owner}/${repo}/blob/${hash}`),
-  collaborators: (owner, repo) => api.get(`/repos/${owner}/${repo}/collaborators`),
+  integrity: (owner, repo) => api.get(`/repos/${owner}/${repo}/integrity`),
+  collaborators: (owner, repo) =>
+    api.get(`/repos/${owner}/${repo}/collaborators`),
   addCollaborator: (owner, repo, data) =>
     api.post(`/repos/${owner}/${repo}/collaborators`, data),
   removeCollaborator: (owner, repo, username) =>
@@ -38,9 +56,14 @@ export const repoApi = {
 
 // Commits & Contributions
 export const commitApi = {
+  list: (owner, repo, branch) =>
+    api.get(`/repos/${owner}/${repo}/commits`, {
+      params: branch ? { branch } : undefined,
+    }),
   details: (owner, repo, hash) =>
-    api.get(`/repos/${owner}/${repo}/commits/${hash}`),
-  contributions: (username) => api.get(`/users/${username}/contributions`),
+    api.get(`/repos/${owner}/${repo}/commit/${hash}`),
+  contributions: (username) =>
+    api.get(`/users/${encodeURIComponent(username)}/contributions`),
 };
 
 // Code Reviews / Merge Requests
@@ -49,7 +72,8 @@ export const reviewApi = {
     api.get(`/repos/${owner}/${repo}/reviews`, {
       params: status ? { status } : undefined,
     }),
-  create: (owner, repo, data) => api.post(`/repos/${owner}/${repo}/reviews`, data),
+  create: (owner, repo, data) =>
+    api.post(`/repos/${owner}/${repo}/reviews`, data),
   get: (owner, repo, reviewId) =>
     api.get(`/repos/${owner}/${repo}/reviews/${reviewId}`),
   addComment: (owner, repo, reviewId, data) =>
@@ -60,7 +84,7 @@ export const reviewApi = {
     api.post(`/repos/${owner}/${repo}/reviews/${reviewId}/merge`),
 };
 
-// Tokens
+// Personal Access Tokens
 export const tokenApi = {
   list: () => api.get("/tokens"),
   create: (name) => api.post("/tokens", { name }),

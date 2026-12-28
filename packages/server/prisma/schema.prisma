@@ -4,27 +4,32 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
 
+enum CollaboratorRole {
+  READ
+  WRITE
 }
 
 model User {
-  id           String       @id @default(cuid())
-  username     String       @unique
-  email        String       @unique
-  passwordHash String
-  googleId     String?   @unique
+  id           String   @id @default(cuid())
+  username     String   @unique
+  email        String   @unique
+  passwordHash String?
+  googleId     String?  @unique
   displayName  String?
   bio          String?
   location     String?
   website      String?
   avatarUrl    String?
-  createdAt    DateTime     @default(now())
+  createdAt    DateTime @default(now())
 
-  repositories Repository[]
-  commits      Commit[]
-  reviews      Review[]
-  comments     Comment[]
-  tokens       AccessToken[]
+  repositories   Repository[]
+  collaborations Collaborator[]
+  commits        Commit[]
+  reviews        Review[]
+  comments       Comment[]
+  tokens         AccessToken[]
 }
 
 model Repository {
@@ -38,11 +43,24 @@ model Repository {
   defaultBranch String   @default("main")
   createdAt     DateTime @default(now())
 
+  collaborators Collaborator[]
   branches      Branch[]
   commits       Commit[]
   reviews       Review[]
 
   @@unique([ownerId, slug])
+}
+
+model Collaborator {
+  id        String           @id @default(cuid())
+  repoId    String
+  repo      Repository       @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      CollaboratorRole @default(READ)
+  createdAt DateTime         @default(now())
+
+  @@unique([repoId, userId])
 }
 
 model Branch {
@@ -81,28 +99,32 @@ model Review {
   description  String?
   sourceBranch String
   targetBranch String     @default("main")
-  status       String     @default("Open") // "Open" | "Merged" | "Closed"
+  status       String     @default("OPEN") // "OPEN" | "MERGED" | "CLOSED"
+  mergedAt     DateTime?
+  mergedById   String?
   createdAt    DateTime   @default(now())
 
-  comments     Comment[]
+  comments Comment[]
 }
 
 model Comment {
-  id        String   @id @default(cuid())
-  reviewId  Int
-  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
-  authorId  String
-  author    User     @relation(fields: [authorId], references: [id])
-  file      String?
-  text      String
-  createdAt DateTime @default(now())
+  id         String   @id @default(cuid())
+  reviewId   Int
+  review     Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  authorId   String
+  author     User     @relation(fields: [authorId], references: [id])
+  file       String?
+  lineNumber Int?
+  text       String
+  createdAt  DateTime @default(now())
 }
 
 model AccessToken {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name      String
-  tokenHash String   @unique
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  tokenHash  String    @unique
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
 }

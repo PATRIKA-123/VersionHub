@@ -6,124 +6,17 @@ import {
   Link as LinkIcon,
   CalendarDays,
   FolderGit2,
-  GitCommit,
   Globe,
   Lock,
   Search,
   Copy,
   Check,
   Settings,
-  Flame,
   Sparkles,
   BookOpen,
-  Activity,
 } from "lucide-react";
-import { commitApi, repoApi } from "../lib/api";
-
-const WEEK_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const INTENSITY_CLASSES = [
-  "bg-slate-100 border-slate-200/80",
-  "bg-emerald-200/90 border-emerald-300/80",
-  "bg-emerald-400/90 border-emerald-500/70",
-  "bg-emerald-500 border-emerald-600",
-  "bg-emerald-700 border-emerald-800",
-];
-
-function formatDateKey(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function getLevel(count, maxCount) {
-  if (!count || count <= 0) return 0;
-  if (maxCount <= 1) return 4;
-  const ratio = count / maxCount;
-  if (ratio <= 0.25) return 1;
-  if (ratio <= 0.5) return 2;
-  if (ratio <= 0.75) return 3;
-  return 4;
-}
-
-function buildContributionWeeks(rawContributions) {
-  const map = new Map();
-  if (Array.isArray(rawContributions)) {
-    for (const entry of rawContributions) {
-      if (!entry) continue;
-      const key = String(entry.date || entry.day || "").slice(0, 10);
-      const count = Number(entry.count ?? entry.commits ?? 0) || 0;
-      if (key) map.set(key, (map.get(key) || 0) + count);
-    }
-  } else if (rawContributions && typeof rawContributions === "object") {
-    for (const [key, value] of Object.entries(rawContributions)) {
-      map.set(key.slice(0, 10), Number(value) || 0);
-    }
-  }
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  // Align end to Saturday so every column is a clean 7-day week
-  const endDate = new Date(today);
-  endDate.setDate(today.getDate() + (6 - today.getDay()));
-
-  const totalDays = 53 * 7;
-  const startDate = new Date(endDate);
-  startDate.setDate(endDate.getDate() - (totalDays - 1));
-
-  const weeks = [];
-  let maxCount = 0;
-  let totalCommits = 0;
-  let activeDays = 0;
-
-  for (let w = 0; w < 53; w++) {
-    const days = [];
-    for (let d = 0; d < 7; d++) {
-      const cellDate = new Date(startDate);
-      cellDate.setDate(startDate.getDate() + w * 7 + d);
-      const key = formatDateKey(cellDate);
-      const isFuture = cellDate > today;
-      const count = isFuture ? 0 : map.get(key) || 0;
-
-      if (!isFuture) {
-        totalCommits += count;
-        if (count > 0) activeDays += 1;
-        if (count > maxCount) maxCount = count;
-      }
-
-      days.push({
-        key,
-        date: cellDate,
-        count,
-        isFuture,
-      });
-    }
-    weeks.push(days);
-  }
-
-  // Current & longest streak ending on or before today
-  let longestStreak = 0;
-  let running = 0;
-  const flat = weeks.flat().filter((c) => !c.isFuture);
-  for (const cell of flat) {
-    if (cell.count > 0) {
-      running += 1;
-      if (running > longestStreak) longestStreak = running;
-    } else {
-      running = 0;
-    }
-  }
-
-  let currentStreak = 0;
-  for (let i = flat.length - 1; i >= 0; i--) {
-    if (flat[i].count > 0) currentStreak += 1;
-    else if (i === flat.length - 1) continue;
-    else break;
-  }
-
-  return { weeks, maxCount, totalCommits, activeDays, currentStreak, longestStreak };
-}
+import ContributionGraph from "../components/profile/ContributionGraph";
+import { userApi } from "../lib/api";
 
 function AnimatedAvatar({ avatarUrl, name, username }) {
   const initials = (name || username || "VH")
@@ -135,7 +28,6 @@ function AnimatedAvatar({ avatarUrl, name, username }) {
 
   return (
     <div className="relative mx-auto h-44 w-44 max-w-full">
-      {/* Rotating ambient halo */}
       <motion.div
         animate={{ rotate: 360 }}
         transition={{ repeat: Infinity, duration: 16, ease: "linear" }}
@@ -159,7 +51,7 @@ function AnimatedAvatar({ avatarUrl, name, username }) {
         )}
       </motion.div>
       <span
-        title="Verified VersionHub maintainer"
+        title="Active VersionHub user"
         className="absolute -bottom-1.5 -right-1.5 inline-flex items-center gap-1 rounded-full border-2 border-white bg-emerald-600 px-2.5 py-0.5 text-[10px] font-semibold text-white shadow-md"
       >
         <Sparkles className="h-3 w-3" />
@@ -169,112 +61,101 @@ function AnimatedAvatar({ avatarUrl, name, username }) {
   );
 }
 
-export default function ProfilePage({ currentUser = null }) {
-  const { owner } = useParams();
-  const targetUsername = owner || currentUser?.username || "";
+export default function ProfilePage({ user = null, repositories: initialRepos = [] }) {
+  const { username: paramUsername } = useParams();
+  const targetUsername = paramUsername || user?.username || "";
   const isOwnProfile = Boolean(
-    currentUser?.username &&
+    user?.username &&
       targetUsername &&
-      currentUser.username.toLowerCase() === targetUsername.toLowerCase()
+      user.username.toLowerCase() === targetUsername.toLowerCase()
   );
 
-  const [profileUser, setProfileUser] = useState(isOwnProfile ? currentUser : null);
-  const [repositories, setRepositories] = useState([]);
-  const [rawContributions, setRawContributions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [profileState, setProfileState] = useState({
+    username: "",
+    profile: null,
+    repositories: [],
+    contributions: [],
+    totalCommits: 0,
+    error: "",
+  });
 
-  const [activeTab, setActiveTab] = useState("overview"); // overview | repositories | activity
+  const [activeTab, setActiveTab] = useState("overview");
   const [search, setSearch] = useState("");
-  const [visibility, setVisibility] = useState("all"); // all | public | private
-  const [hoveredCell, setHoveredCell] = useState(null);
+  const [visibility, setVisibility] = useState("all");
   const [copiedHandle, setCopiedHandle] = useState(false);
 
+  const loading = Boolean(targetUsername) && profileState.username !== targetUsername;
+
   useEffect(() => {
+    if (!targetUsername) return;
     let active = true;
-    setLoading(true);
-    setError("");
 
-    if (isOwnProfile && currentUser) {
-      setProfileUser(currentUser);
-    }
+    Promise.allSettled([
+      userApi.repos(targetUsername),
+      userApi.contributions(targetUsername),
+    ]).then(([reposRes, contribRes]) => {
+      if (!active) return;
 
-    const loadProfileData = async () => {
-      try {
-        const [reposRes, contribRes] = await Promise.allSettled([
-          repoApi.list(),
-          targetUsername
-            ? commitApi.contributions(targetUsername)
-            : Promise.resolve({ data: { contributions: [] } }),
-        ]);
+      const userRepos =
+        reposRes.status === "fulfilled"
+          ? reposRes.value.data?.repos ?? []
+          : isOwnProfile
+          ? initialRepos
+          : [];
 
-        if (!active) return;
-
-        if (reposRes.status === "fulfilled") {
-          const allRepos =
-            reposRes.value.data?.repos ?? reposRes.value.data?.repositories ?? [];
-          const filtered = targetUsername
-            ? allRepos.filter(
-                (r) =>
-                  (r.owner?.username || currentUser?.username || "").toLowerCase() ===
-                  targetUsername.toLowerCase()
-              )
-            : allRepos;
-          setRepositories(filtered);
-
-          if (!profileUser && filtered[0]?.owner) {
-            setProfileUser(filtered[0].owner);
-          }
-        }
-
-        if (contribRes.status === "fulfilled") {
-          const data = contribRes.value.data;
-          setRawContributions(
-            data?.contributions ?? data?.days ?? data?.heatmap ?? data ?? []
+      let profile = null;
+      let contributions = [];
+      let totalCommits = 0;
+      if (contribRes.status === "fulfilled") {
+        const data = contribRes.value.data;
+        profile = data?.user || null;
+        contributions = data?.contributions ?? data?.days ?? [];
+        if (typeof data?.total === "number") {
+          totalCommits = data.total;
+        } else if (Array.isArray(contributions)) {
+          totalCommits = contributions.reduce(
+            (sum, item) => sum + (Number(item?.count) || 0),
+            0
+          );
+        } else if (contributions && typeof contributions === "object") {
+          totalCommits = Object.values(contributions).reduce(
+            (sum, value) => sum + (Number(value) || 0),
+            0
           );
         }
-      } catch (err) {
-        if (!active) return;
-        setError(err.response?.data?.error || "Failed to load profile.");
-      } finally {
-        if (active) setLoading(false);
       }
-    };
 
-    loadProfileData();
+      setProfileState({
+        username: targetUsername,
+        profile,
+        repositories: userRepos,
+        contributions,
+        totalCommits,
+        error:
+          contribRes.status === "rejected" &&
+          contribRes.reason?.response?.status === 404
+            ? `User @${targetUsername} was not found.`
+            : "",
+      });
+    });
+
     return () => {
       active = false;
     };
-  }, [currentUser, isOwnProfile, targetUsername]);
+  }, [initialRepos, isOwnProfile, targetUsername]);
 
-  const displayUser = profileUser || (isOwnProfile ? currentUser : null);
+  const repositories = useMemo(
+    () => (loading ? [] : profileState.repositories),
+    [loading, profileState.repositories]
+  );
+  const displayUser = isOwnProfile
+    ? user
+    : profileState.profile ||
+      repositories[0]?.owner || { username: targetUsername };
   const displayName = displayUser?.displayName || targetUsername || "Developer";
   const bio =
     displayUser?.bio ||
-    "Building self-hosted Git workflows, verified commit DAGs, and full-stack developer tools.";
-
-  const graph = useMemo(
-    () => buildContributionWeeks(rawContributions),
-    [rawContributions]
-  );
-
-  const monthLabels = useMemo(() => {
-    const labels = [];
-    let lastMonth = -1;
-    graph.weeks.forEach((week, idx) => {
-      const first = week[0]?.date;
-      if (!first) return;
-      const month = first.getMonth();
-      if (month !== lastMonth) {
-        labels.push({
-          index: idx,
-          label: first.toLocaleDateString(undefined, { month: "short" }),
-        });
-        lastMonth = month;
-      }
-    });
-    return labels;
-  }, [graph.weeks]);
+    "Self-hosted Git workflows, verified commit history, and developer tools.";
 
   const filteredRepos = useMemo(() => {
     return repositories.filter((repo) => {
@@ -295,25 +176,23 @@ export default function ProfilePage({ currentUser = null }) {
   }, [repositories, search, visibility]);
 
   const handleCopyRemotePrefix = () => {
-    const origin = window.location.origin;
-    navigator.clipboard?.writeText(`${origin}/${targetUsername}/`);
+    navigator.clipboard?.writeText(`${window.location.origin}/${targetUsername}/`);
     setCopiedHandle(true);
     setTimeout(() => setCopiedHandle(false), 1600);
   };
 
   return (
     <div className="space-y-6">
-      {error && (
+      {profileState.error && profileState.username === targetUsername && (
         <p
           role="alert"
           className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"
         >
-          {error}
+          {profileState.error}
         </p>
       )}
 
       <div className="grid gap-8 lg:grid-cols-[290px_minmax(0,1fr)]">
-        {/* Left Sidebar: Animated Avatar + GitHub-style Bio */}
         <aside className="h-fit space-y-5 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-xl shadow-slate-900/[0.04] backdrop-blur-xl">
           <AnimatedAvatar
             avatarUrl={displayUser?.avatarUrl}
@@ -332,8 +211,8 @@ export default function ProfilePage({ currentUser = null }) {
               <button
                 type="button"
                 onClick={handleCopyRemotePrefix}
-                title="Copy Git remote prefix"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-violet-300 hover:text-violet-700 transition"
+                title="Copy remote prefix"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 transition hover:border-violet-300 hover:text-violet-700"
               >
                 {copiedHandle ? (
                   <>
@@ -363,7 +242,7 @@ export default function ProfilePage({ currentUser = null }) {
             </div>
             <div>
               <p className="text-base font-bold text-emerald-700">
-                {graph.totalCommits}
+                {loading ? 0 : profileState.totalCommits}
               </p>
               <p className="text-[10px] uppercase tracking-wider text-slate-500">
                 Commits (1y)
@@ -408,7 +287,7 @@ export default function ProfilePage({ currentUser = null }) {
           {isOwnProfile && (
             <Link
               to="/settings"
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-violet-400 hover:text-violet-700 transition"
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-violet-400 hover:text-violet-700"
             >
               <Settings className="h-3.5 w-3.5" />
               Edit profile & tokens
@@ -416,9 +295,7 @@ export default function ProfilePage({ currentUser = null }) {
           )}
         </aside>
 
-        {/* Right Column: Tabs + Contribution Graph + Repositories */}
         <section className="min-w-0 space-y-6">
-          {/* GitHub-style underline navigation */}
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80">
             {[
               { id: "overview", label: "Overview", icon: BookOpen },
@@ -428,7 +305,6 @@ export default function ProfilePage({ currentUser = null }) {
                 icon: FolderGit2,
                 count: repositories.length,
               },
-              { id: "activity", label: "Activity", icon: Activity },
             ].map(({ id, label, icon: Icon, count }) => {
               const active = activeTab === id;
               return (
@@ -457,210 +333,106 @@ export default function ProfilePage({ currentUser = null }) {
             })}
           </div>
 
-          {/* Contribution Heatmap Card (Overview & Activity) */}
-          {(activeTab === "overview" || activeTab === "activity") && (
-            <div className="rounded-3xl border border-white/80 bg-white/75 p-5 shadow-sm backdrop-blur-xl space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <GitCommit className="h-4 w-4 text-emerald-600" />
-                    {graph.totalCommits} contributions in the last year
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {hoveredCell
-                      ? `${hoveredCell.count} commit${hoveredCell.count === 1 ? "" : "s"} on ${hoveredCell.date.toLocaleDateString()}`
-                      : "Hover any day square to inspect commit activity."}
-                  </p>
-                </div>
+          {activeTab === "overview" && (
+            <ContributionGraph
+              contributions={loading ? [] : profileState.contributions}
+            />
+          )}
 
-                <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
-                    <Flame className="h-3.5 w-3.5" />
-                    Current streak: {graph.currentStreak}d
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
-                    Longest: {graph.longestStreak}d
-                  </span>
-                  <span className="rounded-full bg-violet-50 px-2.5 py-1 font-medium text-violet-700">
-                    Active days: {graph.activeDays}
-                  </span>
-                </div>
-              </div>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-bold text-slate-900">
+                {activeTab === "overview"
+                  ? "Recent repositories"
+                  : "All repositories"}
+              </h2>
 
-              <div className="overflow-x-auto pb-2">
-                <div className="min-w-[700px]">
-                  {/* Month axis */}
-                  <div className="relative mb-1.5 ml-8 h-4 text-[10px] text-slate-400">
-                    {monthLabels.map((m) => (
-                      <span
-                        key={`${m.label}-${m.index}`}
-                        style={{ left: `${m.index * 14}px` }}
-                        className="absolute top-0"
-                      >
-                        {m.label}
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* Weekday labels + 53-week grid */}
-                  <div className="flex gap-2">
-                    <div className="flex flex-col justify-between py-0.5 text-[10px] text-slate-400">
-                      {WEEK_DAYS.map((day, i) => (
-                        <span
-                          key={day}
-                          className={`h-3 leading-3 ${
-                            i % 2 === 1 ? "opacity-100" : "opacity-0"
-                          }`}
-                        >
-                          {day}
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="grid grid-flow-col gap-[3px]">
-                      {graph.weeks.map((week, wIdx) => (
-                        <div key={wIdx} className="grid grid-rows-7 gap-[3px]">
-                          {week.map((cell) => {
-                            const level = cell.isFuture
-                              ? 0
-                              : getLevel(cell.count, graph.maxCount);
-                            return (
-                              <button
-                                key={cell.key}
-                                type="button"
-                                disabled={cell.isFuture}
-                                onMouseEnter={() => setHoveredCell(cell)}
-                                onFocus={() => setHoveredCell(cell)}
-                                title={
-                                  cell.isFuture
-                                    ? ""
-                                    : `${cell.count} contributions on ${cell.key}`
-                                }
-                                className={`h-3 w-3 rounded-[3px] border transition ${
-                                  cell.isFuture
-                                    ? "border-transparent bg-transparent"
-                                    : INTENSITY_CLASSES[level]
-                                } hover:scale-125 hover:ring-2 hover:ring-violet-400/60`}
-                              />
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-1.5 text-[10px] text-slate-500">
-                <span>Less</span>
-                {INTENSITY_CLASSES.map((cls, idx) => (
-                  <span
-                    key={idx}
-                    className={`h-3 w-3 rounded-[3px] border ${cls}`}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Find a repository..."
+                    className="rounded-xl border border-slate-200 bg-white/90 py-1.5 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-violet-500"
                   />
-                ))}
-                <span>More</span>
+                </div>
+                <select
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-white/90 px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-violet-500"
+                >
+                  <option value="all">All</option>
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
+                </select>
               </div>
             </div>
-          )}
 
-          {/* Repositories Filter & Grid (Overview & Repositories) */}
-          {(activeTab === "overview" || activeTab === "repositories") && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-base font-bold text-slate-900">
-                  {activeTab === "overview"
-                    ? "Pinned & recent repositories"
-                    : "All repositories"}
-                </h2>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Find a repository..."
-                      className="rounded-xl border border-slate-200 bg-white/90 py-1.5 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-violet-500"
-                    />
-                  </div>
-                  <select
-                    value={visibility}
-                    onChange={(e) => setVisibility(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white/90 px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-violet-500"
-                  >
-                    <option value="all">All</option>
-                    <option value="public">Public</option>
-                    <option value="private">Private</option>
-                  </select>
-                </div>
+            {loading ? (
+              <div className="rounded-2xl border border-white/80 bg-white/70 p-8 text-center text-sm text-slate-500">
+                Loading repositories...
               </div>
-
-              {loading ? (
-                <div className="rounded-2xl border border-white/80 bg-white/70 p-8 text-center text-sm text-slate-500">
-                  Loading repositories...
-                </div>
-              ) : filteredRepos.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center text-xs text-slate-500">
-                  No matching repositories found.
-                </div>
-              ) : (
-                <div className="grid gap-3 md:grid-cols-2">
-                  {(activeTab === "overview"
-                    ? filteredRepos.slice(0, 6)
-                    : filteredRepos
-                  ).map((repo) => {
-                    const repoOwner = repo.owner?.username || targetUsername;
-                    return (
-                      <Link
-                        key={repo.id}
-                        to={`/${repoOwner}/${repo.slug}`}
-                        className="group flex flex-col justify-between rounded-2xl border border-white/80 bg-white/80 p-4 shadow-sm transition hover:border-violet-400 hover:bg-white"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-mono text-sm font-semibold text-violet-700 group-hover:underline">
-                              <FolderGit2 className="h-4 w-4" />
-                              {repo.name || repo.slug}
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                repo.isPublic
-                                  ? "bg-emerald-100 text-emerald-700"
-                                  : "bg-slate-100 text-slate-600"
-                              }`}
-                            >
-                              {repo.isPublic ? (
-                                <Globe className="h-2.5 w-2.5" />
-                              ) : (
-                                <Lock className="h-2.5 w-2.5" />
-                              )}
-                              {repo.isPublic ? "Public" : "Private"}
-                            </span>
-                          </div>
-                          <p className="mt-2 line-clamp-2 text-xs text-slate-600">
-                            {repo.description || "No description provided."}
-                          </p>
-                        </div>
-
-                        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
-                            {repo.defaultBranch || "main"}
+            ) : filteredRepos.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center text-xs text-slate-500">
+                No matching repositories found.
+              </div>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2">
+                {(activeTab === "overview"
+                  ? filteredRepos.slice(0, 6)
+                  : filteredRepos
+                ).map((repo) => {
+                  const repoOwner = repo.owner?.username || targetUsername;
+                  return (
+                    <Link
+                      key={repo.id}
+                      to={`/${repoOwner}/${repo.slug}`}
+                      className="group flex flex-col justify-between rounded-2xl border border-white/80 bg-white/80 p-4 shadow-sm transition hover:border-violet-400 hover:bg-white"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-sm font-semibold text-violet-700 group-hover:underline">
+                            <FolderGit2 className="h-4 w-4" />
+                            {repo.name || repo.slug}
                           </span>
-                          <span>
-                            {repo.createdAt
-                              ? new Date(repo.createdAt).toLocaleDateString()
-                              : ""}
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              repo.isPublic
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            {repo.isPublic ? (
+                              <Globe className="h-2.5 w-2.5" />
+                            ) : (
+                              <Lock className="h-2.5 w-2.5" />
+                            )}
+                            {repo.isPublic ? "Public" : "Private"}
                           </span>
                         </div>
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+                        <p className="mt-2 line-clamp-2 text-xs text-slate-600">
+                          {repo.description || "No description provided."}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+                          {repo.defaultBranch || "main"}
+                        </span>
+                        <span>
+                          {repo.createdAt
+                            ? new Date(repo.createdAt).toLocaleDateString()
+                            : ""}
+                        </span>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </section>
       </div>
     </div>

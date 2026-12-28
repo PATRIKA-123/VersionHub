@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { writeObject, readObject } from "./objects.js";
+import {
+  isValidHash,
+  writeObject,
+  writeRawObjectVerified,
+  readObject,
+  verifyObjects,
+} from "./objects.js";
 import {
   VH_DIR,
+  assertSafeRef,
   findVhDir,
   readIndex,
   writeIndex,
@@ -12,9 +19,27 @@ import {
   writeRef,
 } from "./store.js";
 
-export { VH_DIR, findVhDir, getCurrentBranch, readIndex, readRef, writeRef, writeObject, readObject };
+export {
+  VH_DIR,
+  findVhDir,
+  getCurrentBranch,
+  readIndex,
+  readRef,
+  writeRef,
+  writeObject,
+  writeRawObjectVerified,
+  readObject,
+  verifyObjects,
+  isValidHash,
+};
+
+function isInsideDir(baseDir, targetPath) {
+  const baseWithSep = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
+  return targetPath.startsWith(baseWithSep);
+}
 
 export function initRepo(targetDir = process.cwd(), defaultBranch = "main") {
+  assertSafeRef(`refs/heads/${defaultBranch}`);
   const vhDir = path.join(path.resolve(targetDir), VH_DIR);
   if (fs.existsSync(vhDir)) {
     throw new Error("Already a VersionHub repository");
@@ -29,9 +54,12 @@ export function initRepo(targetDir = process.cwd(), defaultBranch = "main") {
 }
 
 export function trackFile(vhDir, filePath) {
-  const repoRoot = path.dirname(vhDir);
+  const repoRoot = path.resolve(path.dirname(vhDir));
   const absPath = path.resolve(repoRoot, filePath);
-  if (!fs.existsSync(absPath)) {
+  if (!isInsideDir(repoRoot, absPath)) {
+    throw new Error(`Cannot track file outside repository: ${filePath}`);
+  }
+  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
     throw new Error(`File not found: ${filePath}`);
   }
 
@@ -53,8 +81,11 @@ export function createCommit(vhDir, message, author = "local-user") {
     throw new Error("Nothing staged to commit. Use 'vh track <file>' first.");
   }
 
-  // Save tree snapshot as sorted JSON
-  const treeHash = writeObject(vhDir, "tree", JSON.stringify(Object.fromEntries(entries), null, 2));
+  const treeHash = writeObject(
+    vhDir,
+    "tree",
+    JSON.stringify(Object.fromEntries(entries), null, 2)
+  );
 
   const headRef = getHeadRef(vhDir);
   const parent = headRef ? readRef(vhDir, headRef) : null;
@@ -80,8 +111,10 @@ export function getHistory(vhDir) {
   const headRef = getHeadRef(vhDir);
   let currentHash = headRef ? readRef(vhDir, headRef) : null;
   const commits = [];
+  const visited = new Set();
 
-  while (currentHash) {
+  while (currentHash && !visited.has(currentHash)) {
+    visited.add(currentHash);
     const { content } = readObject(vhDir, currentHash);
     const data = JSON.parse(content.toString("utf8"));
     commits.push({ hash: currentHash, ...data });
@@ -94,16 +127,25 @@ export function getHistory(vhDir) {
 export function listBranches(vhDir) {
   const headsDir = path.join(vhDir, "refs", "heads");
   if (!fs.existsSync(headsDir)) return [];
-  return fs
-    .readdirSync(headsDir)
-    .filter((name) => fs.statSync(path.join(headsDir, name)).isFile())
-    .sort();
+
+  const branches = [];
+  const walk = (dir, prefix = "") => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, name);
+      } else if (entry.isFile()) {
+        branches.push(name);
+      }
+    }
+  };
+  walk(headsDir);
+  return branches.sort();
 }
 
 export function createBranch(vhDir, branchName) {
-  if (!/^[a-zA-Z0-9._/-]+$/.test(branchName)) {
-    throw new Error("Invalid branch name");
-  }
+  assertSafeRef(`refs/heads/${branchName}`);
   const branchRef = `refs/heads/${branchName}`;
   if (readRef(vhDir, branchRef)) {
     throw new Error(`Branch '${branchName}' already exists`);
@@ -119,32 +161,49 @@ export function createBranch(vhDir, branchName) {
   return { name: branchName, commitHash: currentCommit };
 }
 
+export function restoreTree(vhDir, commitHash) {
+  const { content: commitRaw } = readObject(vhDir, commitHash);
+  const commitData = JSON.parse(commitRaw.toString("utf8"));
+  const { content: treeRaw } = readObject(vhDir, commitData.tree);
+  const targetTree = JSON.parse(treeRaw.toString("utf8"));
+
+  const repoRoot = path.resolve(path.dirname(vhDir));
+  const previousIndex = readIndex(vhDir);
+
+  // Remove previously tracked files that do not exist in the target tree
+  for (const prevPath of Object.keys(previousIndex)) {
+    if (!(prevPath in targetTree)) {
+      const absPrev = path.resolve(repoRoot, prevPath);
+      if (isInsideDir(repoRoot, absPrev) && fs.existsSync(absPrev)) {
+        fs.unlinkSync(absPrev);
+      }
+    }
+  }
+
+  for (const [relPath, blobHash] of Object.entries(targetTree)) {
+    const { content: blobContent } = readObject(vhDir, blobHash);
+    const fullPath = path.resolve(repoRoot, relPath);
+    if (!isInsideDir(repoRoot, fullPath)) {
+      throw new Error(`Unsafe path in tree: ${relPath}`);
+    }
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, blobContent);
+  }
+
+  writeIndex(vhDir, targetTree);
+  return targetTree;
+}
+
 export function switchBranch(vhDir, branchName) {
+  assertSafeRef(`refs/heads/${branchName}`);
   const branchRef = `refs/heads/${branchName}`;
   const commitHash = readRef(vhDir, branchRef);
   if (!commitHash) {
     throw new Error(`Branch '${branchName}' does not exist`);
   }
 
-  // Update HEAD to point to the target branch
+  restoreTree(vhDir, commitHash);
   fs.writeFileSync(path.join(vhDir, "HEAD"), `ref: ${branchRef}\n`);
-
-  // Restore files from the target branch's commit tree into the working directory
-  const { content: commitRaw } = readObject(vhDir, commitHash);
-  const commitData = JSON.parse(commitRaw.toString("utf8"));
-  const { content: treeRaw } = readObject(vhDir, commitData.tree);
-  const tree = JSON.parse(treeRaw.toString("utf8"));
-
-  const repoRoot = path.dirname(vhDir);
-  for (const [relPath, blobHash] of Object.entries(tree)) {
-    const { content: blobContent } = readObject(vhDir, blobHash);
-    const fullPath = path.join(repoRoot, relPath);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, blobContent);
-  }
-
-  // Sync staging index to match the switched branch
-  writeIndex(vhDir, tree);
 
   return { name: branchName, commitHash };
 }

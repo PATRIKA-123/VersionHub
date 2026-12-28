@@ -23,59 +23,66 @@ function getLevel(count) {
   return 4;
 }
 
+function normalizeContributionMap(raw) {
+  const map = new Map();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item) continue;
+      const key = String(item.date || item.day || "").slice(0, 10);
+      const count = Number(item.count ?? item.commits ?? 0) || 0;
+      if (key) map.set(key, (map.get(key) || 0) + count);
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [key, value] of Object.entries(raw)) {
+      map.set(key.slice(0, 10), Number(value) || 0);
+    }
+  }
+  return map;
+}
+
 export default function ContributionGraph({
-  contributions = [], // [{ date: "2026-12-27", count: 4 }]
-  activities = [],    // [{ id, type: "commit" | "repo" | "branch", repo, message, count, date, branch }]
+  contributions = [],
+  activities = [],
 }) {
   const currentYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState(currentYear);
   const [selectedDate, setSelectedDate] = useState(null);
-  const [selectedMonth, setSelectedMonth] = useState(null); // 0-11 or null for all
+  const [selectedMonth, setSelectedMonth] = useState(null);
 
-  // Build 12 separate month blocks for selectedYear
   const { monthBlocks, totalContributions } = useMemo(() => {
-    const countMap = new Map();
-    contributions.forEach((item) => {
-      if (item?.date) {
-        countMap.set(item.date, (countMap.get(item.date) || 0) + (item.count || 0));
-      }
-    });
+    const countMap = normalizeContributionMap(contributions);
 
-    let yearTotal = 0;
     const blocks = MONTHS.map((name, monthIdx) => {
       const firstDay = new Date(selectedYear, monthIdx, 1);
       const daysInMonth = new Date(selectedYear, monthIdx + 1, 0).getDate();
-      const startWeekday = firstDay.getDay(); // 0 (Sun) - 6 (Sat)
+      const startWeekday = firstDay.getDay();
 
-      const cells = [];
-      let monthTotal = 0;
+      const leading = Array.from({ length: startWeekday }, (_, i) => ({
+        empty: true,
+        key: `empty-${monthIdx}-${i}`,
+      }));
 
-      // Empty leading slots to align day 1 under the right weekday
-      for (let i = 0; i < startWeekday; i++) {
-        cells.push({ empty: true, key: `empty-${monthIdx}-${i}` });
-      }
-
-      for (let day = 1; day <= daysInMonth; day++) {
+      const days = Array.from({ length: daysInMonth }, (_, i) => {
+        const day = i + 1;
         const mm = String(monthIdx + 1).padStart(2, "0");
         const dd = String(day).padStart(2, "0");
         const dateKey = `${selectedYear}-${mm}-${dd}`;
         const count = countMap.get(dateKey) || 0;
-        monthTotal += count;
-        yearTotal += count;
-
-        cells.push({
+        return {
           empty: false,
           day,
           date: dateKey,
           count,
           level: getLevel(count),
-        });
-      }
+        };
+      });
 
-      return { name, monthIdx, cells, monthTotal };
+      const monthTotal = days.reduce((sum, cell) => sum + cell.count, 0);
+      return { name, monthIdx, cells: [...leading, ...days], monthTotal };
     });
 
-    return { monthBlocks: blocks, totalContributions: yearTotal };
+    const total = blocks.reduce((sum, m) => sum + m.monthTotal, 0);
+    return { monthBlocks: blocks, totalContributions: total };
   }, [contributions, selectedYear]);
 
   const visibleActivities = useMemo(() => {
@@ -91,19 +98,17 @@ export default function ContributionGraph({
 
   return (
     <div className="space-y-6">
-      {/* MONTH-WISE CONTRIBUTION GRID */}
-      <div className="rounded-2xl border border-white/80 bg-white/75 p-5 shadow-sm backdrop-blur-xl space-y-5">
+      <div className="space-y-5 rounded-2xl border border-white/80 bg-white/75 p-5 shadow-sm backdrop-blur-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
               {totalContributions.toLocaleString()} contributions in {selectedYear}
             </h2>
             <p className="text-[11px] text-slate-500">
-              Click a month or day to filter your contribution activity below.
+              Click a month or day to filter contribution activity below.
             </p>
           </div>
 
-          {/* Year Selector */}
           <div className="relative">
             <select
               value={selectedYear}
@@ -112,7 +117,7 @@ export default function ContributionGraph({
                 setSelectedDate(null);
                 setSelectedMonth(null);
               }}
-              className="appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-violet-500"
+              className="appearance-none rounded-xl border border-slate-200 bg-white py-1.5 pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-violet-500"
             >
               {[currentYear, currentYear - 1, currentYear - 2].map((yr) => (
                 <option key={yr} value={yr}>
@@ -124,7 +129,6 @@ export default function ContributionGraph({
           </div>
         </div>
 
-        {/* 12 Month Cards Grid */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {monthBlocks.map((month) => {
             const isMonthSelected = selectedMonth === month.monthIdx && !selectedDate;
@@ -137,7 +141,6 @@ export default function ContributionGraph({
                     : "border-slate-200/70 bg-white/60"
                 }`}
               >
-                {/* Month Header */}
                 <button
                   type="button"
                   onClick={() => {
@@ -156,14 +159,12 @@ export default function ContributionGraph({
                   </span>
                 </button>
 
-                {/* Weekday Header */}
                 <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[9px] font-medium text-slate-400">
                   {DAY_HEADERS.map((d, i) => (
                     <span key={i}>{d}</span>
                   ))}
                 </div>
 
-                {/* Days Grid */}
                 <div className="grid grid-cols-7 gap-1">
                   {month.cells.map((cell) => {
                     if (cell.empty) {
@@ -176,10 +177,14 @@ export default function ContributionGraph({
                         type="button"
                         onClick={() => {
                           setSelectedMonth(null);
-                          setSelectedDate((prev) => (prev === cell.date ? null : cell.date));
+                          setSelectedDate((prev) =>
+                            prev === cell.date ? null : cell.date
+                          );
                         }}
                         title={`${cell.count} contributions on ${cell.date}`}
-                        className={`h-3.5 w-full rounded-[4px] border transition ${HEATMAP_LEVELS[cell.level]} ${
+                        className={`h-3.5 w-full rounded-[4px] border transition ${
+                          HEATMAP_LEVELS[cell.level]
+                        } ${
                           isSelected
                             ? "ring-2 ring-violet-600 ring-offset-1"
                             : "hover:scale-110"
@@ -193,7 +198,6 @@ export default function ContributionGraph({
           })}
         </div>
 
-        {/* Footer Legend */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span>
             {selectedDate ? (
@@ -233,61 +237,48 @@ export default function ContributionGraph({
         </div>
       </div>
 
-      {/* CONTRIBUTION ACTIVITY TIMELINE */}
-      <div className="space-y-3">
-        <h3 className="text-sm font-bold text-slate-900">Contribution activity</h3>
-
-        {visibleActivities.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center">
-            <GitCommit className="mx-auto h-6 w-6 text-slate-400" />
-            <p className="mt-2 text-xs font-semibold text-slate-700">
-              No activity recorded
-              {selectedDate
-                ? ` on ${selectedDate}`
-                : selectedMonth !== null
-                ? ` in ${MONTHS[selectedMonth]} ${selectedYear}`
-                : ` in ${selectedYear}`}
-            </p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Commits, new repositories, and branch pushes from your backend will appear here.
-            </p>
-          </div>
-        ) : (
-          <div className="relative ml-2 space-y-4 border-l-2 border-violet-200 pl-5">
-            {visibleActivities.map((act) => {
-              const Icon =
-                act.type === "repo"
-                  ? BookMarked
-                  : act.type === "branch"
-                  ? GitBranch
-                  : GitCommit;
-              return (
-                <div
-                  key={act.id}
-                  className="relative rounded-2xl border border-white/80 bg-white/75 p-4 shadow-sm backdrop-blur-xl"
-                >
-                  <span className="absolute -left-[29px] top-4 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-violet-100 text-violet-700">
-                    <Icon className="h-3 w-3" />
-                  </span>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <p className="font-medium text-slate-800">
-                      {act.message || `Updated ${act.repo}`}
-                    </p>
-                    <span className="font-mono text-[10px] text-slate-400">
-                      {act.date?.slice(0, 10)}
+      {activities.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-sm font-bold text-slate-900">Contribution activity</h3>
+          {visibleActivities.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center">
+              <GitCommit className="mx-auto h-6 w-6 text-slate-400" />
+              <p className="mt-2 text-xs font-semibold text-slate-700">
+                No activity recorded in this period.
+              </p>
+            </div>
+          ) : (
+            <div className="relative ml-2 space-y-4 border-l-2 border-violet-200 pl-5">
+              {visibleActivities.map((act) => {
+                const Icon =
+                  act.type === "repo"
+                    ? BookMarked
+                    : act.type === "branch"
+                    ? GitBranch
+                    : GitCommit;
+                return (
+                  <div
+                    key={act.id}
+                    className="relative rounded-2xl border border-white/80 bg-white/75 p-4 shadow-sm backdrop-blur-xl"
+                  >
+                    <span className="absolute -left-[29px] top-4 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-violet-100 text-violet-700">
+                      <Icon className="h-3 w-3" />
                     </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <p className="font-medium text-slate-800">
+                        {act.message || `Updated ${act.repo}`}
+                      </p>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {act.date?.slice(0, 10)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="mt-1.5 flex items-center gap-3 text-[11px] text-slate-500">
-                    <span className="font-mono text-violet-600">{act.repo}</span>
-                    {act.branch && <span>on {act.branch}</span>}
-                    {act.count > 0 && <span>{act.count} commits</span>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

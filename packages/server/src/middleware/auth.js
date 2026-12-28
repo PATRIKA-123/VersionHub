@@ -1,82 +1,84 @@
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { prisma } from "../lib/prisma.js";
+import { COOKIE_NAME, JWT_SECRET, publicUserSelect } from "../lib/config.js";
 
-const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-in-production";
+async function resolveUserFromRequest(req) {
+  // 1. CLI Personal Access Token (Authorization: Bearer vh_...)
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const rawToken = authHeader.slice(7).trim();
+    if (!rawToken) return { error: "Invalid access token" };
 
-export async function requireAuth(req, res, next) {
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const accessToken = await prisma.accessToken.findUnique({
+      where: { tokenHash },
+      include: { user: { select: publicUserSelect } },
+    });
+
+    if (!accessToken) {
+      return { error: "Invalid access token" };
+    }
+
+    prisma.accessToken
+      .update({
+        where: { id: accessToken.id },
+        data: { lastUsedAt: new Date() },
+      })
+      .catch(() => {});
+
+    return { user: accessToken.user, authType: "token" };
+  }
+
+  // 2. Browser JWT Cookie (vh_session)
+  const cookieToken = req.cookies?.[COOKIE_NAME];
+  if (!cookieToken) {
+    return { user: null, authType: null };
+  }
+
   try {
-    // 1. CLI Personal Access Token (Authorization: Bearer vh_...)
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const rawToken = authHeader.slice(7).trim();
-      const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-
-      const accessToken = await prisma.accessToken.findUnique({
-        where: { tokenHash },
-        include: {
-          user: {
-            select: {
-              id: true,
-              username: true,
-              email: true,
-              displayName: true,
-              bio: true,
-              location: true,
-              website: true,
-              avatarUrl: true,
-              createdAt: true,
-            },
-          },
-        },
-      });
-
-      if (!accessToken) {
-        return res.status(401).json({ error: "Invalid access token" });
-      }
-
-      prisma.accessToken
-        .update({
-          where: { id: accessToken.id },
-          data: { lastUsedAt: new Date() },
-        })
-        .catch(() => {});
-
-      req.user = accessToken.user;
-      req.authType = "token";
-      return next();
-    }
-
-    // 2. Browser JWT Cookie (vh_session)
-    const cookieToken = req.cookies?.vh_session;
-    if (!cookieToken) {
-      return res.status(401).json({ error: "Authentication required" });
-    }
-
     const payload = jwt.verify(cookieToken, JWT_SECRET);
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        displayName: true,
-        bio: true,
-        location: true,
-        website: true,
-        avatarUrl: true,
-        createdAt: true,
-      },
+      select: publicUserSelect,
     });
+    if (!user) return { error: "User no longer exists" };
+    return { user, authType: "cookie" };
+  } catch {
+    return { error: "Invalid or expired session" };
+  }
+}
 
-    if (!user) {
-      return res.status(401).json({ error: "User no longer exists" });
+export async function requireAuth(req, res, next) {
+  try {
+    const result = await resolveUserFromRequest(req);
+    if (result.error) {
+      return res.status(401).json({ error: result.error });
     }
-
-    req.user = user;
-    req.authType = "cookie";
+    if (!result.user) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+    req.user = result.user;
+    req.authType = result.authType;
     return next();
   } catch {
     return res.status(401).json({ error: "Invalid or expired session" });
   }
+}
+
+export async function optionalAuth(req, _res, next) {
+  try {
+    const result = await resolveUserFromRequest(req);
+    if (result.user) {
+      req.user = result.user;
+      req.authType = result.authType;
+    } else {
+      req.user = null;
+      req.authType = null;
+    }
+  } catch {
+    req.user = null;
+    req.authType = null;
+  }
+  return next();
 }

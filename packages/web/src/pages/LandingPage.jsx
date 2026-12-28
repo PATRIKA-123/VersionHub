@@ -118,7 +118,7 @@ const fadeUp = {
   visible: { opacity: 1, y: 0, transition: { duration: 0.55, ease: "easeOut" } },
 };
 
-export default function LandingPage() {
+export default function LandingPage({ user = null }) {
   const navigate = useNavigate();
   const [selectedCommit, setSelectedCommit] = useState(COMMIT_NODES[4]);
   const [cliOutput, setCliOutput] = useState(CLI_PRESETS["versionhub push"]);
@@ -174,22 +174,35 @@ export default function LandingPage() {
           </nav>
 
           <div className="flex items-center gap-2.5">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => openAuth("login")}
-              className="btn-light rounded-xl border border-slate-200/80 bg-white/70 px-3.5 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur hover:bg-white hover:shadow-md hover:shadow-violet-500/10 transition"
-            >
-              Sign in
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => openAuth("signup")}
-              className="btn-light rounded-xl bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white shadow-md shadow-violet-500/30 hover:bg-violet-500 hover:shadow-lg hover:shadow-violet-500/40 transition"
-            >
-              Get started
-            </motion.button>
+            {user ? (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={() => navigate("/dashboard")}
+                className="btn-light rounded-xl bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white shadow-md shadow-violet-500/30 hover:bg-violet-500 hover:shadow-lg hover:shadow-violet-500/40 transition"
+              >
+                Dashboard
+              </motion.button>
+            ) : (
+              <>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={() => openAuth("login")}
+                  className="btn-light rounded-xl border border-slate-200/80 bg-white/70 px-3.5 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur hover:bg-white hover:shadow-md hover:shadow-violet-500/10 transition"
+                >
+                  Sign in
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={() => openAuth("signup")}
+                  className="btn-light rounded-xl bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white shadow-md shadow-violet-500/30 hover:bg-violet-500 hover:shadow-lg hover:shadow-violet-500/40 transition"
+                >
+                  Get started
+                </motion.button>
+              </>
+            )}
           </div>
         </div>
       </header>

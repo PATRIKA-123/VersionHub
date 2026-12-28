@@ -72,7 +72,7 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
       try {
         const response = await authApi.google(tokenResponse.access_token);
         await notifyAuth?.(response.data.user);
-        navigate("/", { replace: true });
+        navigate("/dashboard", { replace: true });
       } catch (authError) {
         setError(authError.response?.data?.error || "Google sign-in failed.");
       } finally {
@@ -128,7 +128,7 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
             password,
           });
       await notifyAuth?.(response.data.user);
-      navigate("/", { replace: true });
+      navigate("/dashboard", { replace: true });
     } catch (authError) {
       setError(authError.response?.data?.error || "Authentication failed. Please try again.");
     } finally {
@@ -271,7 +271,9 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
                   <div className="mt-1.5 flex justify-end">
                     <button
                       type="button"
-                      onClick={() => navigate("/forgot-password")}
+                      onClick={() =>
+                        setError("Password reset is not implemented yet. Contact your administrator.")
+                      }
                       className="text-[11px] font-medium text-violet-600 hover:text-violet-500 transition"
                     >
                       Forgot password?

@@ -25,7 +25,9 @@ function normalizeEntries(rawTree) {
     const aIsDir = a.type === "tree" || a.type === "dir" || a.isDir;
     const bIsDir = b.type === "tree" || b.type === "dir" || b.isDir;
     if (aIsDir !== bIsDir) return aIsDir ? -1 : 1;
-    return String(a.name || a.path || "").localeCompare(String(b.name || b.path || ""));
+    return String(a.name || a.path || "").localeCompare(
+      String(b.name || b.path || "")
+    );
   });
 }
 
@@ -37,120 +39,111 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatAuthorName(author, fallback) {
+  if (!author) return fallback;
+  if (typeof author === "string") return author;
+  return author.displayName || author.username || author.name || fallback;
+}
+
 export default function RepoFilesPage() {
   const { owner = "", repo = "" } = useParams();
   const outletContext = useOutletContext() || {};
   const {
     repository = null,
-    branches: contextBranches = [],
+    branches = [],
     cloneUrl = `${window.location.origin}/${owner}/${repo}.git`,
     refreshRepo,
   } = outletContext;
 
-  const [branches, setBranches] = useState(contextBranches);
-  const [selectedBranch, setSelectedBranch] = useState(
-    repository?.defaultBranch || "main"
-  );
+  const defaultBranch = repository?.defaultBranch || branches[0]?.name || "main";
+  const [pickedBranch, setPickedBranch] = useState("");
+  const selectedBranch =
+    pickedBranch && branches.some((b) => b.name === pickedBranch)
+      ? pickedBranch
+      : defaultBranch;
+
   const [currentPath, setCurrentPath] = useState("");
-  const [entries, setEntries] = useState([]);
-  const [latestCommit, setLatestCommit] = useState(null);
+  const [treeState, setTreeState] = useState({
+    key: "",
+    entries: [],
+    latestCommit: null,
+    error: "",
+  });
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [blobContent, setBlobContent] = useState("");
-  const [loadingTree, setLoadingTree] = useState(true);
   const [loadingBlob, setLoadingBlob] = useState(false);
-  const [error, setError] = useState("");
+  const [blobError, setBlobError] = useState("");
   const [copiedBlob, setCopiedBlob] = useState(false);
 
-  // New branch modal state
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [creatingBranch, setCreatingBranch] = useState(false);
   const [branchError, setBranchError] = useState("");
 
-  useEffect(() => {
-    if (contextBranches.length > 0) {
-      setBranches(contextBranches);
-    }
-  }, [contextBranches]);
+  const fetchKey = `${owner}/${repo}:${selectedBranch}`;
+  const loadingTree = treeState.key !== fetchKey;
+  const entries = useMemo(
+    () => (loadingTree ? [] : treeState.entries),
+    [loadingTree, treeState.entries]
+  );
+  const latestCommit = loadingTree ? null : treeState.latestCommit;
+  const error = blobError || (loadingTree ? "" : treeState.error);
 
   useEffect(() => {
-    const defaultName = repository?.defaultBranch || branches[0]?.name || "main";
-    setSelectedBranch((prev) =>
-      branches.some((b) => b.name === prev) ? prev : defaultName
-    );
-  }, [repository?.defaultBranch, branches]);
-
-  useEffect(() => {
-    if (contextBranches.length > 0) return;
+    if (!owner || !repo || !selectedBranch) return;
     let active = true;
-    repoApi
-      .branches(owner, repo)
-      .then((res) => {
-        if (!active) return;
-        const list = res.data?.branches ?? [];
-        setBranches(list);
-        if (list[0]?.name) {
-          setSelectedBranch((prev) => prev || list[0].name);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [contextBranches.length, owner, repo]);
-
-  useEffect(() => {
-    if (!selectedBranch) return;
-    let active = true;
-    setLoadingTree(true);
-    setError("");
-    setSelectedFile(null);
-    setBlobContent("");
 
     Promise.allSettled([
       repoApi.tree(owner, repo, selectedBranch),
       repoApi.commits(owner, repo, selectedBranch),
-    ])
-      .then(([treeRes, commitsRes]) => {
-        if (!active) return;
+    ]).then(([treeRes, commitsRes]) => {
+      if (!active) return;
 
-        if (treeRes.status === "fulfilled") {
-          const data = treeRes.value.data;
-          setEntries(normalizeEntries(data));
-        } else {
-          setEntries([]);
-          const status = treeRes.reason?.response?.status;
-          if (status && status !== 404) {
-            setError(
-              treeRes.reason?.response?.data?.error || "Failed to load repository tree."
-            );
-          }
+      let nextEntries = [];
+      let nextError = "";
+      if (treeRes.status === "fulfilled") {
+        nextEntries = normalizeEntries(treeRes.value.data);
+      } else {
+        const status = treeRes.reason?.response?.status;
+        if (status && status !== 404) {
+          nextError =
+            treeRes.reason?.response?.data?.error ||
+            "Failed to load repository tree.";
         }
+      }
 
-        if (commitsRes.status === "fulfilled") {
-          const commits =
-            commitsRes.value.data?.commits ?? commitsRes.value.data?.history ?? [];
-          setLatestCommit(commits[0] || null);
-        } else {
-          setLatestCommit(null);
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingTree(false);
+      let nextLatest = null;
+      if (commitsRes.status === "fulfilled") {
+        const commits =
+          commitsRes.value.data?.commits ??
+          commitsRes.value.data?.history ??
+          [];
+        nextLatest = commits[0] || null;
+      }
+
+      setTreeState({
+        key: fetchKey,
+        entries: nextEntries,
+        latestCommit: nextLatest,
+        error: nextError,
       });
+    });
 
     return () => {
       active = false;
     };
-  }, [owner, repo, selectedBranch]);
+  }, [fetchKey, owner, repo, selectedBranch]);
 
   const visibleEntries = useMemo(() => {
     const prefix = currentPath ? `${currentPath.replace(/\/+$/, "")}/` : "";
     const grouped = new Map();
 
     for (const entry of entries) {
-      const fullPath = String(entry.path || entry.name || "").replace(/^\/+/, "");
+      const fullPath = String(entry.path || entry.name || "").replace(
+        /^\/+/,
+        ""
+      );
       if (!fullPath) continue;
       if (prefix && !fullPath.startsWith(prefix)) continue;
 
@@ -160,14 +153,15 @@ export default function RepoFilesPage() {
       const parts = rest.split("/");
       const isNested = parts.length > 1;
       const name = parts[0];
-      const isDir = isNested || entry.type === "tree" || entry.type === "dir" || entry.isDir;
+      const isDir =
+        isNested || entry.type === "tree" || entry.type === "dir" || entry.isDir;
 
       if (!grouped.has(name)) {
         grouped.set(name, {
           name,
           path: prefix ? `${prefix}${name}` : name,
           type: isDir ? "tree" : "blob",
-          hash: isDir ? entry.hash || entry.oid || "" : entry.hash || entry.oid || entry.sha || "",
+          hash: entry.hash || entry.oid || entry.sha || "",
           size: entry.size,
         });
       }
@@ -190,22 +184,25 @@ export default function RepoFilesPage() {
 
   const handleOpenBlob = async (entry) => {
     if (!entry.hash) {
-      setError(`No object hash found for ${entry.path}.`);
+      setBlobError(`No object hash found for ${entry.path}.`);
       return;
     }
     setSelectedFile(entry);
     setLoadingBlob(true);
-    setError("");
+    setBlobError("");
     try {
       const { data } = await repoApi.blob(owner, repo, entry.hash);
       const content =
         typeof data === "string"
           ? data
-          : data?.content ?? data?.text ?? data?.blob ?? JSON.stringify(data, null, 2);
+          : data?.content ??
+            data?.text ??
+            data?.blob ??
+            JSON.stringify(data, null, 2);
       setBlobContent(String(content ?? ""));
     } catch (err) {
       setBlobContent("");
-      setError(err.response?.data?.error || "Failed to load file content.");
+      setBlobError(err.response?.data?.error || "Failed to load file content.");
     } finally {
       setLoadingBlob(false);
     }
@@ -237,11 +234,9 @@ export default function RepoFilesPage() {
     try {
       await repoApi.createBranch(owner, repo, {
         name,
-        from: selectedBranch || repository?.defaultBranch || "main",
+        fromBranch: selectedBranch || repository?.defaultBranch || "main",
       });
-      const res = await repoApi.branches(owner, repo);
-      setBranches(res.data?.branches ?? []);
-      setSelectedBranch(name);
+      setPickedBranch(name);
       setNewBranchName("");
       setShowBranchModal(false);
       refreshRepo?.();
@@ -253,30 +248,34 @@ export default function RepoFilesPage() {
   };
 
   const lines = useMemo(() => blobContent.split("\n"), [blobContent]);
+  const latestCommitHash = latestCommit?.hash || latestCommit?.oid || "";
 
   return (
     <div className="space-y-4">
-      {/* Toolbar: Branch Selector + Breadcrumbs + New Branch */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/80 bg-white/75 p-3.5 shadow-sm backdrop-blur-xl">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700">
             <GitBranch className="h-3.5 w-3.5 text-violet-600" />
             <select
               value={selectedBranch}
               onChange={(e) => {
                 setCurrentPath("");
-                setSelectedBranch(e.target.value);
+                setSelectedFile(null);
+                setBlobContent("");
+                setBlobError("");
+                setPickedBranch(e.target.value);
               }}
               aria-label="Select branch"
               className="bg-transparent font-mono text-xs text-slate-900 outline-none"
             >
-              {(branches.length > 0 ? branches : [{ name: selectedBranch || "main" }]).map(
-                (b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
-                  </option>
-                )
-              )}
+              {(branches.length > 0
+                ? branches
+                : [{ name: selectedBranch || "main" }]
+              ).map((b) => (
+                <option key={b.name} value={b.name}>
+                  {b.name}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -286,6 +285,7 @@ export default function RepoFilesPage() {
               onClick={() => {
                 setCurrentPath("");
                 setSelectedFile(null);
+                setBlobError("");
               }}
               className={`rounded-lg px-2 py-1 font-mono transition ${
                 !currentPath && !selectedFile
@@ -303,6 +303,7 @@ export default function RepoFilesPage() {
                   onClick={() => {
                     setCurrentPath(crumb.path);
                     setSelectedFile(null);
+                    setBlobError("");
                   }}
                   className="rounded-lg px-1.5 py-1 font-mono text-slate-700 hover:bg-slate-100"
                 >
@@ -316,30 +317,36 @@ export default function RepoFilesPage() {
         <button
           type="button"
           onClick={() => setShowBranchModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-violet-400 hover:text-violet-700 transition"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-violet-400 hover:text-violet-700"
         >
           <Plus className="h-3.5 w-3.5" />
           New branch
         </button>
       </div>
 
-      {/* Latest Commit Strip */}
       {latestCommit && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/80 bg-white/70 px-4 py-2.5 text-xs backdrop-blur-xl">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
             <GitCommit className="h-4 w-4 shrink-0 text-violet-600" />
-            <span className="font-semibold text-slate-800 truncate">
-              {latestCommit.author || latestCommit.authorName || owner}
+            <span className="truncate font-semibold text-slate-800">
+              {formatAuthorName(
+                latestCommit.author || latestCommit.authorName,
+                owner
+              )}
             </span>
             <span className="truncate text-slate-600">
               {latestCommit.message || "Latest commit"}
             </span>
           </div>
           <Link
-            to={`/${owner}/${repo}/commits`}
-            className="font-mono text-[11px] font-semibold text-violet-600 hover:underline shrink-0"
+            to={
+              latestCommitHash
+                ? `/${owner}/${repo}/commit/${latestCommitHash}`
+                : `/${owner}/${repo}/commits`
+            }
+            className="shrink-0 font-mono text-[11px] font-semibold text-violet-600 hover:underline"
           >
-            {(latestCommit.hash || latestCommit.oid || "").slice(0, 7) || "View history"}
+            {latestCommitHash ? latestCommitHash.slice(0, 7) : "View history"}
           </Link>
         </div>
       )}
@@ -354,14 +361,16 @@ export default function RepoFilesPage() {
         </div>
       )}
 
-      {/* Blob Viewer OR Directory Tree */}
       {selectedFile ? (
         <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/85 shadow-sm backdrop-blur-xl">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedFile(null)}
+                onClick={() => {
+                  setSelectedFile(null);
+                  setBlobError("");
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -427,19 +436,24 @@ export default function RepoFilesPage() {
           Loading repository files...
         </div>
       ) : visibleEntries.length === 0 && !currentPath ? (
-        <div className="rounded-2xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl space-y-4">
+        <div className="space-y-4 rounded-2xl border border-white/80 bg-white/75 p-6 shadow-sm backdrop-blur-xl">
           <h2 className="text-base font-bold text-slate-900">
             This repository is empty
           </h2>
           <p className="text-xs text-slate-600">
-            Push your first commit from VS Code or your terminal to populate{" "}
+            Push your first commit using the{" "}
+            <code className="font-mono">vh</code> CLI to populate{" "}
             <code className="font-mono">{selectedBranch || "main"}</code>:
           </p>
           <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-200">
-{`git remote add origin ${cloneUrl}
-git branch -M ${selectedBranch || "main"}
-git push -u origin ${selectedBranch || "main"}`}
+{`vh init ${selectedBranch || "main"}
+vh track README.md
+vh commit -m "Initial commit"
+vh push ${owner}/${repo}`}
           </pre>
+          <p className="text-[11px] text-slate-500">
+            Remote URL: <code className="font-mono">{cloneUrl}</code>
+          </p>
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/80 shadow-sm backdrop-blur-xl">
@@ -468,9 +482,9 @@ git push -u origin ${selectedBranch || "main"}`}
                     onClick={() =>
                       isDir ? setCurrentPath(entry.path) : handleOpenBlob(entry)
                     }
-                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left text-xs hover:bg-violet-50/60 transition"
+                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left text-xs transition hover:bg-violet-50/60"
                   >
-                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <span className="inline-flex min-w-0 items-center gap-2.5">
                       {isDir ? (
                         <Folder className="h-4 w-4 shrink-0 text-violet-600" />
                       ) : (
@@ -489,7 +503,8 @@ git push -u origin ${selectedBranch || "main"}`}
                     <span className="shrink-0 font-mono text-[11px] text-slate-400">
                       {isDir
                         ? "folder"
-                        : formatBytes(entry.size) || (entry.hash || "").slice(0, 7)}
+                        : formatBytes(entry.size) ||
+                          (entry.hash || "").slice(0, 7)}
                     </span>
                   </button>
                 </li>
@@ -499,7 +514,6 @@ git push -u origin ${selectedBranch || "main"}`}
         </div>
       )}
 
-      {/* Create Branch Modal */}
       {showBranchModal && (
         <div
           onClick={() => setShowBranchModal(false)}
@@ -510,7 +524,9 @@ git push -u origin ${selectedBranch || "main"}`}
             className="w-full max-w-sm rounded-3xl border border-white/80 bg-white/95 p-5 shadow-2xl"
           >
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">Create branch</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                Create branch
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowBranchModal(false)}
@@ -542,7 +558,7 @@ git push -u origin ${selectedBranch || "main"}`}
               <button
                 type="submit"
                 disabled={creatingBranch}
-                className="w-full rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition disabled:opacity-60"
+                className="w-full rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:opacity-60"
               >
                 {creatingBranch ? "Creating..." : "Create branch"}
               </button>

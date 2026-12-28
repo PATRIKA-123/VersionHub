@@ -15,7 +15,11 @@ import {
   listBranches,
   createBranch,
   switchBranch,
-} from "../../engine/src/index.js";
+  restoreTree,
+  writeRawObjectVerified,
+  verifyObjects,
+  isValidHash,
+} from "@versionhub/engine";
 
 const CONFIG_PATH = path.join(os.homedir(), ".versionhubrc");
 const DEFAULT_SERVER = "http://localhost:5000";
@@ -23,6 +27,13 @@ const DEFAULT_SERVER = "http://localhost:5000";
 function loadConfig() {
   if (!fs.existsSync(CONFIG_PATH)) return {};
   return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+}
+
+function parseTarget(target) {
+  if (!target || typeof target !== "string") return null;
+  const parts = target.split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return parts;
 }
 
 const [, , command, ...args] = process.argv;
@@ -135,22 +146,41 @@ try {
       break;
     }
 
+    case "fsck": {
+      const vhDir = requireRepo();
+      const result = verifyObjects(vhDir);
+      if (result.ok) {
+        console.log(`Integrity OK: verified ${result.checked} object(s).`);
+      } else {
+        console.error(`Integrity FAILED (${result.issues.length} issue(s)):`);
+        for (const issue of result.issues) {
+          console.error(`  - ${issue}`);
+        }
+        process.exit(1);
+      }
+      break;
+    }
+
     case "login": {
       const token = args[0];
-      const serverUrl = args[1] || DEFAULT_SERVER;
+      const serverUrl = (args[1] || DEFAULT_SERVER).replace(/\/+$/, "");
       if (!token) {
         console.error("Usage: vh login <token> [serverUrl]");
         process.exit(1);
       }
-      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ token, serverUrl }, null, 2));
+      fs.writeFileSync(
+        CONFIG_PATH,
+        JSON.stringify({ token, serverUrl }, null, 2),
+        { mode: 0o600 }
+      );
       console.log(`Saved credentials for ${serverUrl}`);
       break;
     }
 
     case "push": {
       const vhDir = requireRepo();
-      const target = args[0]; // format: owner/repo
-      if (!target || !target.includes("/")) {
+      const parsedTarget = parseTarget(args[0]);
+      if (!parsedTarget) {
         console.error("Usage: vh push <owner/repo>");
         process.exit(1);
       }
@@ -160,8 +190,12 @@ try {
         process.exit(1);
       }
 
-      const [owner, repo] = target.split("/");
+      const [owner, repo] = parsedTarget;
       const branch = getCurrentBranch(vhDir);
+      if (!branch) {
+        console.error("Detached HEAD: switch to a branch before pushing.");
+        process.exit(1);
+      }
       const commitHash = readRef(vhDir, `refs/heads/${branch}`);
       if (!commitHash) {
         console.error("No commits on current branch to push.");
@@ -170,38 +204,44 @@ try {
 
       const objectsDir = path.join(vhDir, "objects");
       const objects = [];
-      for (const prefix of fs.readdirSync(objectsDir)) {
-        const pDir = path.join(objectsDir, prefix);
-        if (!fs.statSync(pDir).isDirectory()) continue;
-        for (const rest of fs.readdirSync(pDir)) {
-          const hash = prefix + rest;
-          const data = fs.readFileSync(path.join(pDir, rest)).toString("base64");
-          objects.push({ hash, data });
+      if (fs.existsSync(objectsDir)) {
+        for (const prefix of fs.readdirSync(objectsDir)) {
+          const pDir = path.join(objectsDir, prefix);
+          if (!fs.statSync(pDir).isDirectory()) continue;
+          for (const rest of fs.readdirSync(pDir)) {
+            const hash = prefix + rest;
+            if (!isValidHash(hash)) continue;
+            const data = fs.readFileSync(path.join(pDir, rest)).toString("base64");
+            objects.push({ hash, data });
+          }
         }
       }
 
-      const res = await fetch(`${serverUrl}/api/repos/${owner}/${repo}/push`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ branch, commitHash, objects }),
-      });
+      const res = await fetch(
+        `${serverUrl.replace(/\/+$/, "")}/api/repos/${owner}/${repo}/push`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ branch, commitHash, objects }),
+        }
+      );
 
-      const body = await res.json();
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        console.error(`Push failed (${res.status}): ${body.error}`);
+        console.error(`Push failed (${res.status}): ${body.error || res.statusText}`);
         process.exit(1);
       }
-      console.log(body.message);
+      console.log(body.message || `Pushed ${branch}`);
       break;
     }
 
     case "pull": {
       const vhDir = requireRepo();
-      const target = args[0]; // format: owner/repo
-      if (!target || !target.includes("/")) {
+      const parsedTarget = parseTarget(args[0]);
+      if (!parsedTarget) {
         console.error("Usage: vh pull <owner/repo> [branch]");
         process.exit(1);
       }
@@ -211,30 +251,39 @@ try {
         process.exit(1);
       }
 
-      const [owner, repo] = target.split("/");
-      const branch = args[1] || getCurrentBranch(vhDir) || "main";
+      const [owner, repo] = parsedTarget;
+      const currentBranch = getCurrentBranch(vhDir);
+      const branch = args[1] || currentBranch || "main";
 
-      const res = await fetch(`${serverUrl}/api/repos/${owner}/${repo}/pull/${branch}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await fetch(
+        `${serverUrl.replace(/\/+$/, "")}/api/repos/${owner}/${repo}/pull/${encodeURIComponent(branch)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
 
-      const body = await res.json();
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        console.error(`Pull failed (${res.status}): ${body.error}`);
+        console.error(`Pull failed (${res.status}): ${body.error || res.statusText}`);
         process.exit(1);
       }
 
-      const objectsDir = path.join(vhDir, "objects");
+      if (!isValidHash(body.commitHash) || !Array.isArray(body.objects)) {
+        console.error("Invalid pull response from server.");
+        process.exit(1);
+      }
+
       for (const obj of body.objects) {
-        const objPath = path.join(objectsDir, obj.hash.slice(0, 2), obj.hash.slice(2));
-        if (!fs.existsSync(objPath)) {
-          fs.mkdirSync(path.dirname(objPath), { recursive: true });
-          fs.writeFileSync(objPath, Buffer.from(obj.data, "base64"));
-        }
+        writeRawObjectVerified(vhDir, obj.hash, Buffer.from(obj.data, "base64"));
       }
 
       writeRef(vhDir, `refs/heads/${branch}`, body.commitHash);
-      console.log(`Pulled ${branch} (${body.commitHash.slice(0, 8)}) with ${body.objects.length} objects`);
+      if (currentBranch === branch) {
+        restoreTree(vhDir, body.commitHash);
+      }
+      console.log(
+        `Pulled ${branch} (${body.commitHash.slice(0, 8)}) with ${body.objects.length} verified objects`
+      );
       break;
     }
 
@@ -249,6 +298,7 @@ Usage:
   vh history                  Show commit history
   vh branch [name]            List branches or create a new branch
   vh switch <branch>          Switch to another branch
+  vh fsck                     Verify SHA-256 integrity of local objects
   vh login <token> [url]      Save server credentials
   vh push <owner/repo>        Push current branch to server
   vh pull <owner/repo> [br]   Pull a branch from server`);

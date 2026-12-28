@@ -1,33 +1,63 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { z } from "zod";
 import { OAuth2Client } from "google-auth-library";
 import { prisma } from "../lib/prisma.js";
 import { requireAuth } from "../middleware/auth.js";
+import {
+  COOKIE_NAME,
+  IS_PROD,
+  JWT_SECRET,
+  publicUserSelect,
+} from "../lib/config.js";
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-in-production";
-const COOKIE_NAME = "vh_session";
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-const publicUserSelect = {
-  id: true,
-  username: true,
-  email: true,
-  displayName: true,
-  bio: true,
-  location: true,
-  website: true,
-  avatarUrl: true,
-  createdAt: true,
-};
+const httpUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .refine(
+    (val) => val === "" || /^https?:\/\/.+/i.test(val),
+    "URL must start with http:// or https://"
+  )
+  .nullable()
+  .optional();
+
+const registerSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/, "Invalid username format"),
+  email: z.string().trim().toLowerCase().email("Invalid email address"),
+  password: z.string().min(8, "Password must be at least 8 characters."),
+  displayName: z.string().trim().max(80).optional(),
+});
+
+const loginSchema = z.object({
+  identifier: z.string().trim().toLowerCase().min(1).optional(),
+  email: z.string().trim().toLowerCase().optional(),
+  username: z.string().trim().toLowerCase().optional(),
+  password: z.string().min(1, "Password is required"),
+});
+
+const profileUpdateSchema = z.object({
+  displayName: z.string().trim().max(80).nullable().optional(),
+  bio: z.string().trim().max(500).nullable().optional(),
+  location: z.string().trim().max(120).nullable().optional(),
+  website: httpUrlSchema,
+  avatarUrl: httpUrlSchema,
+});
 
 function setAuthCookie(res, userId) {
   const token = jwt.sign({ userId }, JWT_SECRET, { expiresIn: "7d" });
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: IS_PROD,
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
@@ -69,18 +99,16 @@ async function resolveGoogleIdentity({ credential, accessToken }) {
 // POST /api/auth/register
 router.post("/register", async (req, res) => {
   try {
-    const { username, email, password, displayName } = req.body;
-    if (!username || !email || !password) {
-      return res.status(400).json({ error: "Username, email, and password are required." });
-    }
-    if (password.length < 8) {
-      return res.status(400).json({ error: "Password must be at least 8 characters." });
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid registration data.",
+      });
     }
 
+    const { username, email, password, displayName } = parsed.data;
     const existing = await prisma.user.findFirst({
-      where: {
-        OR: [{ username: username.toLowerCase() }, { email: email.toLowerCase() }],
-      },
+      where: { OR: [{ username }, { email }] },
     });
     if (existing) {
       return res.status(409).json({ error: "Username or email is already taken." });
@@ -89,8 +117,8 @@ router.post("/register", async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
       data: {
-        username: username.toLowerCase(),
-        email: email.toLowerCase(),
+        username,
+        email,
         passwordHash,
         displayName: displayName || username,
       },
@@ -108,31 +136,41 @@ router.post("/register", async (req, res) => {
 // POST /api/auth/login
 router.post("/login", async (req, res) => {
   try {
-    const identifier = (req.body.email || req.body.username || req.body.identifier || "")
-      .trim()
-      .toLowerCase();
-    const { password } = req.body;
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "Email/username and password are required.",
+      });
+    }
 
-    if (!identifier || !password) {
-      return res.status(400).json({ error: "Email/username and password are required." });
+    const identifier =
+      parsed.data.identifier || parsed.data.email || parsed.data.username || "";
+    if (!identifier) {
+      return res.status(400).json({
+        error: "Email/username and password are required.",
+      });
     }
 
     const user = await prisma.user.findFirst({
-      where: {
-        OR: [{ email: identifier }, { username: identifier }],
-      },
+      where: { OR: [{ email: identifier }, { username: identifier }] },
     });
     if (!user || !user.passwordHash) {
-      return res.status(401).json({ error: "Invalid email or password." });
+      return res.status(401).json({
+        error: user && !user.passwordHash
+          ? "This account uses Google sign-in."
+          : "Invalid email or password.",
+      });
     }
 
-    const valid = await bcrypt.compare(password, user.passwordHash);
+    const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
     if (!valid) {
       return res.status(401).json({ error: "Invalid email or password." });
     }
 
     setAuthCookie(res, user.id);
-    const { passwordHash, ...safeUser } = user;
+    const safeUser = Object.fromEntries(
+      Object.keys(publicUserSelect).map((k) => [k, user[k]])
+    );
     return res.json({ user: safeUser });
   } catch (err) {
     console.error("Login error:", err);
@@ -147,12 +185,16 @@ router.post("/google", async (req, res) => {
     const accessToken = req.body.accessToken || req.body.access_token;
 
     if (!credential && !accessToken) {
-      return res.status(400).json({ error: "Missing Google credential or access token." });
+      return res
+        .status(400)
+        .json({ error: "Missing Google credential or access token." });
     }
 
     const identity = await resolveGoogleIdentity({ credential, accessToken });
     if (!identity?.email || !identity?.googleId) {
-      return res.status(400).json({ error: "Google account did not provide an email." });
+      return res
+        .status(400)
+        .json({ error: "Google account did not provide an email." });
     }
 
     const { email, googleId, name, picture } = identity;
@@ -196,6 +238,7 @@ router.post("/google", async (req, res) => {
           username,
           email,
           googleId,
+          passwordHash: null,
           displayName: name || username,
           avatarUrl: picture,
         },
@@ -207,7 +250,9 @@ router.post("/google", async (req, res) => {
     return res.json({ user });
   } catch (err) {
     console.error("Google auth error:", err);
-    return res.status(401).json({ error: "Google sign-in failed. Please try again." });
+    return res
+      .status(401)
+      .json({ error: "Google sign-in failed. Please try again." });
   }
 });
 
@@ -216,7 +261,7 @@ router.post("/logout", (_req, res) => {
   res.clearCookie(COOKIE_NAME, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: IS_PROD,
   });
   return res.json({ ok: true });
 });
@@ -229,10 +274,16 @@ router.get("/me", requireAuth, async (req, res) => {
 // PATCH /api/auth/profile
 router.patch("/profile", requireAuth, async (req, res) => {
   try {
-    const { displayName, bio, location, website, avatarUrl } = req.body;
+    const parsed = profileUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid profile data.",
+      });
+    }
+
     const user = await prisma.user.update({
       where: { id: req.user.id },
-      data: { displayName, bio, location, website, avatarUrl },
+      data: parsed.data,
       select: publicUserSelect,
     });
     return res.json({ user });
