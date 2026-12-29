@@ -89,9 +89,24 @@ export default function LiveEditorPage() {
     if (currentUser) {
       awareness.setLocalStateField("user", {
         name: currentUser.displayName || currentUser.username,
-        color: "#8b5cf6",
+        color: `hsl(${yDoc.clientID % 360} 85% 65%)`,
       });
     }
+
+    // y-monaco tags each remote cursor with the client ID, so colour them by ID
+    const cursorStyle = document.createElement("style");
+    document.head.appendChild(cursorStyle);
+    const paintCursors = () => {
+      cursorStyle.textContent = [...awareness.getStates().keys()]
+        .filter((id) => id !== yDoc.clientID)
+        .map((id) => {
+          const hue = Number(id) % 360;
+          return `.yRemoteSelection-${Number(id)}{background:hsl(${hue} 85% 65% / .25)}` +
+            `.yRemoteSelectionHead-${Number(id)}{border-color:hsl(${hue} 85% 65%)}`;
+        })
+        .join("");
+    };
+    awareness.on("change", paintCursors);
 
     let cancelled = false;
     const onDocUpdate = (update, origin) => {
@@ -173,6 +188,8 @@ export default function LiveEditorPage() {
       socket.off("editor:committed", onCommitted);
       yDoc.off("update", onDocUpdate);
       awareness.off("update", onAwarenessUpdate);
+      awareness.off("change", paintCursors);
+      cursorStyle.remove();
       bindingRef.current?.destroy();
       bindingRef.current = null;
       awareness.destroy();

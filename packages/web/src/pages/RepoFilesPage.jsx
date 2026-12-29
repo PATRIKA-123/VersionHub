@@ -271,11 +271,15 @@ export default function RepoFilesPage() {
     <div className="space-y-4">
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200">
-            <GitBranch className="h-3.5 w-3.5 text-violet-400" />
+          <div className="relative inline-flex items-center text-xs font-medium text-slate-200">
+            <GitBranch className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-violet-400" />
             <select
               value={selectedBranch}
               onChange={(e) => {
+                if (e.target.value === "..new") {
+                  setShowBranchModal(true);
+                  return;
+                }
                 setCurrentPath("");
                 setSelectedFile(null);
                 setBlobContent("");
@@ -283,7 +287,7 @@ export default function RepoFilesPage() {
                 setPickedBranch(e.target.value);
               }}
               aria-label="Select branch"
-              className="bg-transparent font-mono text-xs text-slate-100 outline-none"
+              className="rounded-xl border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-2 font-mono text-xs text-slate-100 outline-none hover:border-violet-500/50 focus-visible:border-violet-500"
             >
               {(branches.length > 0
                 ? branches
@@ -293,6 +297,8 @@ export default function RepoFilesPage() {
                   {b.name}
                 </option>
               ))}
+              {/* ".." is not allowed in Git branch names, so this can't clash */}
+              {canWrite && <option value="..new">+ New branch…</option>}
             </select>
           </div>
 

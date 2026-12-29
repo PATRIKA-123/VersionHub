@@ -83,7 +83,13 @@ router.post("/", requireAuth, async (req, res) => {
       include: { ...repoInclude, branches: true },
     });
 
-    await ensureBareGitRepo(req.user.username, slug, branchName);
+    try {
+      await ensureBareGitRepo(req.user.username, slug, branchName);
+    } catch (gitErr) {
+      // Free the name again so the person can retry
+      await prisma.repository.delete({ where: { id: repo.id } }).catch(() => {});
+      throw gitErr;
+    }
 
     return res.status(201).json({ repo });
   } catch (err) {

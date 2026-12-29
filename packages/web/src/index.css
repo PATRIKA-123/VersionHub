@@ -107,3 +107,23 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(139, 92, 246, 0.45);
 }
+
+/* Hand pointer on clickable controls */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+/* Live editor: other people's cursors (colours are set per user in LiveEditorPage) */
+.yRemoteSelection {
+  background: rgba(56, 189, 248, 0.25);
+}
+.yRemoteSelectionHead {
+  position: absolute;
+  height: 100%;
+  box-sizing: border-box;
+  border-left: 2px solid #38bdf8;
+}

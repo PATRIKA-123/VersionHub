@@ -307,7 +307,13 @@ router.post("/:slug/repos", requireAuth, async (req, res) => {
       },
     });
 
-    await ensureBareGitRepo(result.org.slug, slug, branchName);
+    try {
+      await ensureBareGitRepo(result.org.slug, slug, branchName);
+    } catch (gitErr) {
+      // Free the name again so the person can retry
+      await prisma.repository.delete({ where: { id: repo.id } }).catch(() => {});
+      throw gitErr;
+    }
     return res.status(201).json({ repo });
   } catch (err) {
     if (err.code === "P2002") return res.status(409).json({ error: "Repository already exists in this org" });
