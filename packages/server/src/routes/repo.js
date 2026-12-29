@@ -40,7 +40,7 @@ const repoInclude = {
     },
   },
   _count: {
-    select: { forks: true, reviews: true, stars: true, watchers: true },
+    select: { forks: true, reviews: true, stars: true, watches: true },
   },
 };
 
@@ -146,30 +146,34 @@ router.get("/:owner/:repo", optionalAuth, requireRepoAccess("READ"), async (req,
   }
 });
 
-// POST /api/repos/:owner/:repo/fork — create a shared-object Git fork
+// POST /api/repos/:owner/:repo/fork — copy a repository into your account
 router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async (req, res) => {
+  let fork = null;
   try {
     const sourceRepo = req.repo;
     if (sourceRepo.ownerId === req.user.id) {
       return res.status(400).json({ error: "You already own this repository" });
     }
 
-    const desiredName = String(req.body?.name || sourceRepo.name).trim();
-    const desiredSlug = toSlug(desiredName) || sourceRepo.slug;
-
-    const existing = await prisma.repository.findFirst({
-      where: { ownerId: req.user.id, slug: desiredSlug },
+    // Like GitHub: forking again just opens the fork you already have
+    const mine = await prisma.repository.findFirst({
+      where: { ownerId: req.user.id, forkedFromId: sourceRepo.id },
+      include: repoInclude,
     });
-    if (existing) {
-      return res
-        .status(409)
-        .json({ error: `You already have a repository named '${desiredSlug}'` });
+    if (mine) return res.json({ repo: mine, existing: true });
+
+    // Pick a free name: repo, repo-1, repo-2 ...
+    const baseName = String(req.body?.name || sourceRepo.name).trim();
+    const baseSlug = toSlug(baseName) || sourceRepo.slug;
+    let slug = baseSlug;
+    for (let n = 1; await prisma.repository.findFirst({ where: { ownerId: req.user.id, slug } }); n++) {
+      slug = `${baseSlug}-${n}`;
     }
 
-    const fork = await prisma.repository.create({
+    fork = await prisma.repository.create({
       data: {
-        name: desiredName,
-        slug: desiredSlug,
+        name: slug === baseSlug ? baseName : slug,
+        slug,
         description: sourceRepo.description || "",
         isPublic: sourceRepo.isPublic,
         defaultBranch: sourceRepo.defaultBranch || "main",
@@ -180,13 +184,7 @@ router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async 
     });
 
     const sourceNs = sourceRepo.org?.slug || sourceRepo.owner.username;
-    await forkBareGitRepo(
-      sourceNs,
-      sourceRepo.slug,
-      req.user.username,
-      desiredSlug,
-      sourceRepo.defaultBranch || "main"
-    );
+    await forkBareGitRepo(sourceNs, sourceRepo.slug, req.user.username, slug, fork.defaultBranch);
 
     const synced = await syncGitRepoToDb(prisma, fork, req.user.id);
     if (synced.branches.length === 0) {
@@ -200,12 +198,16 @@ router.post("/:owner/:repo/fork", requireAuth, requireRepoAccess("READ"), async 
     emitRepoEvent(sourceNs, sourceRepo.slug, "fork:created", {
       forkId: fork.id,
       owner: req.user.username,
-      slug: desiredSlug,
+      slug,
     });
 
     return res.status(201).json({ repo: fork });
   } catch (err) {
     console.error("Fork repo error:", err);
+    // Don't leave a half-made fork behind
+    if (fork) {
+      await prisma.repository.delete({ where: { id: fork.id } }).catch(() => {});
+    }
     return res.status(500).json({ error: "Failed to fork repository" });
   }
 });

@@ -115,7 +115,7 @@ export async function forkBareGitRepo(
 
   if (hasGitRepo(srcOwner, srcRepo)) {
     const srcDir = getGitRepoPath(srcOwner, srcRepo);
-    await runGit(["clone", "--bare", "--shared", srcDir, dstDir]);
+    await runGit(["clone", "--bare", srcDir, dstDir]);
     await runGit(["-C", dstDir, "config", "core.quotepath", "false"]);
     await runGit(["-C", dstDir, "config", "receive.denyDeleteCurrent", "true"]);
     return dstDir;

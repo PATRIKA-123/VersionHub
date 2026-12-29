@@ -166,6 +166,8 @@ export default function RepoLayout({
       (repository?.ownerId === currentUser.id || repoRole === "OWNER")
   );
   const canWrite = isOwner || repoRole === "WRITE";
+  // The server only blocks forking by the account that owns the repository
+  const ownsRepo = Boolean(currentUser?.id && repository?.ownerId === currentUser.id);
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(cloneUrl);
@@ -231,12 +233,16 @@ export default function RepoLayout({
   };
 
   const handleFork = async () => {
+    if (!currentUser) {
+      navigate("/login");
+      return;
+    }
     setForking(true);
     setForkError("");
     try {
       const { data } = await repoApi.fork(owner, repo);
       if (data?.repo) {
-        onRepositoryCreated?.(data.repo);
+        if (!data.existing) onRepositoryCreated?.(data.repo);
         navigate(`/${data.repo.owner?.username || currentUser?.username}/${data.repo.slug}`);
       }
     } catch (err) {
@@ -369,29 +375,19 @@ export default function RepoLayout({
                 </select>
               </div>
 
-              {currentUser && !isOwner && (
-                <button
-                  type="button"
-                  disabled={forking}
-                  onClick={handleFork}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-violet-500/50 hover:text-white disabled:opacity-60"
-                >
-                  <GitFork className="h-3.5 w-3.5" />
-                  <span>{forking ? "Forking..." : "Fork"}</span>
-                  <span className="rounded-md bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                    {repository._count?.forks ?? 0}
-                  </span>
-                </button>
-              )}
-              {isOwner && (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-400">
-                  <GitFork className="h-3.5 w-3.5 text-slate-500" />
-                  <span>Forks</span>
-                  <span className="font-mono font-semibold text-slate-200">
-                    {repository._count?.forks ?? 0}
-                  </span>
+              <button
+                type="button"
+                disabled={forking || ownsRepo}
+                onClick={handleFork}
+                title={ownsRepo ? "You can't fork your own repository" : "Copy this repository to your account"}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-violet-500/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <GitFork className="h-3.5 w-3.5" />
+                <span>{forking ? "Forking..." : "Fork"}</span>
+                <span className="rounded-md bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  {repository._count?.forks ?? 0}
                 </span>
-              )}
+              </button>
 
               <div className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs">
                 <span className="max-w-[190px] truncate font-mono text-slate-300 sm:max-w-[260px]">
