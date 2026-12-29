@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import AppShell from "./components/layout/AppShell";
 import ProtectedRoute from "./components/layout/ProtectedRoute";
+import InvitePage from "./pages/InvitePage";
 import { authApi, repoApi } from "./lib/api";
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
@@ -191,6 +192,7 @@ export default function App() {
             </ProtectedRoute>
           }
         >
+          <Route path="/invites/:id" element={<InvitePage />} />
           <Route
             path="/dashboard"
             element={

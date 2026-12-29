@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
 import { useGoogleLogin } from "@react-oauth/google";
 import { authApi } from "../lib/api";
@@ -35,6 +35,8 @@ const HAS_GOOGLE_CLIENT_ID = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
 
 export default function AuthPage({ initialMode = "login", onAuth, onAuthenticated }) {
   const navigate = useNavigate();
+  // Go back to the page that asked for login, such as an invite link
+  const returnTo = useLocation().state?.from || "/dashboard";
   const [mode, setMode] = useState(initialMode); // "login" | "signup" | "forgot" | "2fa"
 
   const [username, setUsername] = useState("");
@@ -73,7 +75,7 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
       try {
         const response = await authApi.google(tokenResponse.access_token);
         await notifyAuth?.(response.data.user);
-        navigate("/dashboard", { replace: true });
+        navigate(returnTo, { replace: true });
       } catch (authError) {
         setError(authError.response?.data?.error || "Google sign-in failed.");
       } finally {
@@ -105,7 +107,7 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
       try {
         const response = await authApi.verifyTwoFactorLogin(challengeToken, totpCode.trim());
         await notifyAuth?.(response.data.user);
-        navigate("/dashboard", { replace: true });
+        navigate(returnTo, { replace: true });
       } catch (authError) {
         setError(authError.response?.data?.error || "Invalid verification code.");
       } finally {
@@ -172,7 +174,7 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
       }
 
       await notifyAuth?.(response.data.user);
-      navigate("/dashboard", { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (authError) {
       setError(authError.response?.data?.error || "Authentication failed. Please try again.");
     } finally {

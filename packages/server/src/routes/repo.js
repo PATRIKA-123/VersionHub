@@ -24,6 +24,8 @@ import {
   syncGitRepoToDb,
 } from "../lib/git.js";
 import { emitRepoEvent } from "../lib/realtime.js";
+import { buildAppUrl, sendEmail } from "../lib/mailer.js";
+import { inviteCutoff } from "./invites.js";
 
 const router = express.Router();
 
@@ -488,7 +490,17 @@ router.get(
         orderBy: { createdAt: "asc" },
       });
 
-      return res.json({ collaborators });
+      // The owner also sees invites that are still waiting
+      let pending = [];
+      if (req.repoRole === "OWNER") {
+        const invites = await prisma.repoInvite.findMany({
+          where: { repoId: req.repo.id, createdAt: { gt: inviteCutoff() } },
+          include: { user: { select: { id: true, username: true, avatarUrl: true } } },
+        });
+        pending = invites.map((i) => ({ id: i.id, user: i.user, role: `PENDING ${i.role}` }));
+      }
+
+      return res.json({ collaborators: [...collaborators, ...pending] });
     } catch (err) {
       console.error("List collaborators error:", err);
       return res.status(500).json({ error: "Failed to list collaborators" });
@@ -514,24 +526,54 @@ router.post(
           .json({ error: "Provide a valid username and role (READ or WRITE)" });
       }
 
-      const targetUser = await prisma.user.findUnique({ where: { username } });
+      // Accept a username or the email address the person signed up with
+      const targetUser = username.includes("@")
+        ? await prisma.user.findFirst({ where: { email: { equals: username, mode: "insensitive" } } })
+        : await prisma.user.findUnique({ where: { username } });
       if (!targetUser) {
-        return res.status(404).json({ error: `User '${username}' not found` });
+        return res.status(404).json({ error: `No VersionHub account found for '${username}'` });
       }
       if (targetUser.id === req.user.id) {
         return res.status(400).json({ error: "You are already the owner of this repository" });
       }
 
-      const collaborator = await prisma.collaborator.upsert({
-        where: { repoId_userId: { repoId: req.repo.id, userId: targetUser.id } },
-        update: { role },
-        create: { repoId: req.repo.id, userId: targetUser.id, role },
-        include: {
-          user: { select: { id: true, username: true, email: true, displayName: true, avatarUrl: true } },
-        },
+      const key = { repoId: req.repo.id, userId: targetUser.id };
+
+      // Already a member: just change the role
+      const existing = await prisma.collaborator.findUnique({ where: { repoId_userId: key } });
+      if (existing) {
+        const collaborator = await prisma.collaborator.update({
+          where: { repoId_userId: key },
+          data: { role },
+        });
+        return res.json({ collaborator, message: `Updated role for '${username}'` });
+      }
+
+      const invite = await prisma.repoInvite.upsert({
+        where: { repoId_userId: key },
+        update: { role, createdAt: new Date() },
+        create: { ...key, role },
       });
 
-      return res.status(201).json({ collaborator });
+      const link = buildAppUrl(`/invites/${invite.id}`);
+      const repoName = `${req.params.owner}/${req.repo.name}`;
+      let emailSent = false;
+      try {
+        const result = await sendEmail({
+          to: targetUser.email,
+          subject: `${req.user.username} invited you to ${repoName}`,
+          text: `${req.user.username} invited you to collaborate on ${repoName} (${role}).\n\nOpen this link to accept or decline. It expires in 7 days:\n${link}`,
+        });
+        emailSent = result.sent;
+      } catch (mailErr) {
+        console.error("Invite email failed:", mailErr.message);
+      }
+
+      return res.status(201).json({
+        message: emailSent
+          ? `Invitation emailed to '${username}'`
+          : `Invite saved for '${username}', but no email was sent`,
+      });
     } catch (err) {
       console.error("Add collaborator error:", err);
       return res.status(500).json({ error: "Failed to add collaborator" });
@@ -555,9 +597,14 @@ router.delete(
         return res.status(404).json({ error: "User not found" });
       }
 
-      await prisma.collaborator.delete({
-        where: { repoId_userId: { repoId: req.repo.id, userId: targetUser.id } },
-      });
+      const where = { repoId: req.repo.id, userId: targetUser.id };
+      const [members, invites] = await prisma.$transaction([
+        prisma.collaborator.deleteMany({ where }),
+        prisma.repoInvite.deleteMany({ where }),
+      ]);
+      if (members.count + invites.count === 0) {
+        return res.status(404).json({ error: "Collaborator not found" });
+      }
 
       return res.json({ message: `Removed collaborator '${username}'` });
     } catch (err) {

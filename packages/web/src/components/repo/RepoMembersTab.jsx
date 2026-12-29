@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useOutletContext, useParams } from "react-router-dom";
 import { Users, UserPlus, Trash2, AlertCircle } from "lucide-react";
-import { repoApi } from "../../lib/api";
+import { api, repoApi } from "../../lib/api";
 import { Avatar } from "../ui/DesignSystem";
 
 export default function RepoMembersTab() {
@@ -20,6 +20,24 @@ export default function RepoMembersTab() {
   const [role, setRole] = useState("READ");
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [suggestions, setSuggestions] = useState([]);
+
+  useEffect(() => {
+    const q = username.trim();
+    if (q.length < 2 || q.includes("@")) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api
+        .get("/invites/suggestions", { params: { q } })
+        .then((res) => active && setSuggestions(res.data.users))
+        .catch(() => active && setSuggestions([]));
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [username]);
 
   const fetchKey = `${owner}/${repo}`;
   const loading = membersState.key !== fetchKey;
@@ -64,12 +82,14 @@ export default function RepoMembersTab() {
     if (!username.trim()) return;
     setSaving(true);
     setActionError("");
+    setNotice("");
     try {
-      await repoApi.addCollaborator(owner, repo, {
+      const res = await repoApi.addCollaborator(owner, repo, {
         username: username.trim().toLowerCase(),
         role,
       });
       setUsername("");
+      setNotice(res.data?.message || "");
       loadMembers({ current: true });
     } catch (err) {
       setActionError(
@@ -100,15 +120,24 @@ export default function RepoMembersTab() {
           className="glass-panel flex flex-wrap items-end gap-3 rounded-2xl p-4"
         >
           <label className="min-w-[200px] flex-1 text-xs font-semibold text-slate-300">
-            Invite collaborator by username
+            Invite by username or email
             <input
               type="text"
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="teammate"
+              placeholder="teammate or teammate@example.com"
+              list="user-suggestions"
+              autoComplete="off"
               className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs font-normal text-slate-100 outline-none focus:border-violet-500"
             />
+            <datalist id="user-suggestions">
+              {suggestions.map((u) => (
+                <option key={u.username} value={u.username}>
+                  {u.displayName || u.username}
+                </option>
+              ))}
+            </datalist>
           </label>
 
           <label className="text-xs font-semibold text-slate-300">
@@ -129,10 +158,12 @@ export default function RepoMembersTab() {
             className="btn-light inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-60"
           >
             <UserPlus className="h-3.5 w-3.5" />
-            {saving ? "Adding..." : "Add member"}
+            {saving ? "Sending..." : "Send invite"}
           </button>
         </form>
       )}
+
+      {notice && <p role="status" className="px-1 text-xs text-emerald-300">{notice}</p>}
 
       {(loadError || actionError) && (
         <div

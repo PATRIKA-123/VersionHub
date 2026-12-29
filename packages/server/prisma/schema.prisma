@@ -34,6 +34,7 @@ model User {
   orgMemberships    OrgMember[]
   teamMemberships   TeamMember[]
   collaborations    Collaborator[]
+  repoInvites       RepoInvite[]
   commits           Commit[]
   commitComments    CommitComment[]
   reviews           Review[]
@@ -131,6 +132,7 @@ model Repository {
   createdAt        DateTime      @default(now())
 
   collaborators     Collaborator[]
+  invites           RepoInvite[]
   branches          Branch[]
   branchProtections BranchProtection[]
   commits           Commit[]
@@ -245,6 +247,18 @@ model RepoWatch {
 }
 
 model Collaborator {
+  id        String           @id @default(cuid())
+  repoId    String
+  repo      Repository       @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      CollaboratorRole @default(READ)
+  createdAt DateTime         @default(now())
+
+  @@unique([repoId, userId])
+}
+
+model RepoInvite {
   id        String           @id @default(cuid())
   repoId    String
   repo      Repository       @relation(fields: [repoId], references: [id], onDelete: Cascade)
