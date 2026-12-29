@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { prisma } from "../lib/prisma.js";
 import { COOKIE_NAME, JWT_SECRET, publicUserSelect } from "../lib/config.js";
+import { tokenDenial } from "../lib/tokenScopes.js";
 
 async function resolveUserFromRequest(req) {
   // 1. CLI / API Personal Access Token (Authorization: Bearer vh_...)
@@ -71,6 +72,10 @@ export async function requireAuth(req, res, next) {
     if (!result.user) {
       return res.status(401).json({ error: "Authentication required" });
     }
+    if (result.authType === "token") {
+      const denial = tokenDenial(req.method, req.originalUrl, result.tokenScopes);
+      if (denial) return res.status(403).json({ error: denial });
+    }
     req.user = result.user;
     req.authType = result.authType;
     req.tokenScopes = result.tokenScopes;
@@ -83,7 +88,11 @@ export async function requireAuth(req, res, next) {
 export async function optionalAuth(req, _res, next) {
   try {
     const result = await resolveUserFromRequest(req);
-    if (result.user) {
+    const denied =
+      result.authType === "token" &&
+      tokenDenial(req.method, req.originalUrl, result.tokenScopes);
+    // A token without permission is treated like a visitor who is not logged in
+    if (result.user && !denied) {
       req.user = result.user;
       req.authType = result.authType;
       req.tokenScopes = result.tokenScopes;
