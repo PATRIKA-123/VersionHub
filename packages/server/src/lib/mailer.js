@@ -1,7 +1,12 @@
 import nodemailer from "nodemailer";
 import { IS_PROD } from "./config.js";
 
-const APP_URL = (process.env.APP_URL || process.env.CORS_ORIGIN?.split(",")[0] || "http://localhost:5173")
+const APP_URL = (
+  process.env.APP_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  process.env.CORS_ORIGIN?.split(",")[0] ||
+  "http://localhost:5173"
+)
   .trim()
   .replace(/^["']|["']$/g, "")
   .replace(/\/+$/, "");

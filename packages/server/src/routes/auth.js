@@ -17,9 +17,25 @@ import {
 } from "../lib/totp.js";
 import { buildAppUrl, sendEmail } from "../lib/mailer.js";
 import { isOurGoogleToken } from "../lib/authChecks.js";
+import {
+  createRateLimiter,
+  getClientIp,
+  rateLimitMiddleware,
+  sendRateLimited,
+} from "../lib/rateLimit.js";
 
 const router = Router();
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const FIVE_MINUTES = 5 * 60 * 1000;
+
+const loginIpLimiter = createRateLimiter({ windowMs: FIFTEEN_MINUTES, max: 30 });
+const loginAccountLimiter = createRateLimiter({ windowMs: FIFTEEN_MINUTES, max: 10 });
+const twoFactorIpLimiter = createRateLimiter({ windowMs: FIFTEEN_MINUTES, max: 15 });
+const twoFactorTokenLimiter = createRateLimiter({ windowMs: FIVE_MINUTES, max: 5 });
+const registerIpLimiter = createRateLimiter({ windowMs: FIFTEEN_MINUTES, max: 10 });
+const forgotPasswordIpLimiter = createRateLimiter({ windowMs: FIFTEEN_MINUTES, max: 5 });
 
 const httpUrlSchema = z
   .string()
@@ -158,7 +174,13 @@ async function resolveGoogleIdentity({ credential, accessToken }) {
 }
 
 // POST /api/auth/register
-router.post("/register", async (req, res) => {
+router.post(
+  "/register",
+  rateLimitMiddleware({
+    limiter: registerIpLimiter,
+    message: "Too many registration attempts. Please try again later.",
+  }),
+  async (req, res) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -194,103 +216,145 @@ router.post("/register", async (req, res) => {
 });
 
 // POST /api/auth/login — supports 2FA challenge step
-router.post("/login", async (req, res) => {
-  try {
-    const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: "Email/username and password are required." });
-    }
+router.post(
+  "/login",
+  rateLimitMiddleware({
+    limiter: loginIpLimiter,
+    message: "Too many login attempts from this IP. Please try again later.",
+  }),
+  async (req, res) => {
+    try {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Email/username and password are required." });
+      }
 
-    const identifier = parsed.data.identifier || parsed.data.email || parsed.data.username || "";
-    if (!identifier) {
-      return res.status(400).json({ error: "Email/username and password are required." });
-    }
+      const identifier = parsed.data.identifier || parsed.data.email || parsed.data.username || "";
+      if (!identifier) {
+        return res.status(400).json({ error: "Email/username and password are required." });
+      }
 
-    const user = await prisma.user.findFirst({
-      where: { OR: [{ email: identifier }, { username: identifier }] },
-    });
-    if (!user || !user.passwordHash) {
-      return res.status(401).json({
-        error: user && !user.passwordHash ? "This account uses Google sign-in." : "Invalid email or password.",
+      const accountKey = `${getClientIp(req)}:${identifier.slice(0, 120)}`;
+      const accountCheck = loginAccountLimiter.check(accountKey);
+      if (!accountCheck.allowed) {
+        return sendRateLimited(
+          res,
+          accountCheck,
+          "Too many failed login attempts for this account. Please try again later."
+        );
+      }
+
+      const user = await prisma.user.findFirst({
+        where: { OR: [{ email: identifier }, { username: identifier }] },
       });
-    }
+      if (!user || !user.passwordHash) {
+        loginAccountLimiter.consume(accountKey);
+        return res.status(401).json({
+          error: user && !user.passwordHash ? "This account uses Google sign-in." : "Invalid email or password.",
+        });
+      }
 
-    const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
-    if (!valid) {
-      return res.status(401).json({ error: "Invalid email or password." });
-    }
+      const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
+      if (!valid) {
+        loginAccountLimiter.consume(accountKey);
+        return res.status(401).json({ error: "Invalid email or password." });
+      }
 
-    if (user.twoFactorEnabled && user.twoFactorSecret) {
-      const challengeToken = jwt.sign(
-        { userId: user.id, type: "2fa_challenge" },
-        JWT_SECRET,
-        { expiresIn: "5m" }
-      );
-      return res.json({ requiresTwoFactor: true, challengeToken });
-    }
+      loginAccountLimiter.reset(accountKey);
 
-    setAuthCookie(res, user.id);
-    return res.json({ user: safeUserFromRow(user) });
-  } catch (err) {
-    console.error("Login error:", err);
-    return res.status(500).json({ error: "Failed to sign in." });
+      if (user.twoFactorEnabled && user.twoFactorSecret) {
+        const challengeToken = jwt.sign(
+          { userId: user.id, type: "2fa_challenge" },
+          JWT_SECRET,
+          { expiresIn: "5m" }
+        );
+        return res.json({ requiresTwoFactor: true, challengeToken });
+      }
+
+      setAuthCookie(res, user.id);
+      return res.json({ user: safeUserFromRow(user) });
+    } catch (err) {
+      console.error("Login error:", err);
+      return res.status(500).json({ error: "Failed to sign in." });
+    }
   }
-});
+);
 
 // POST /api/auth/2fa/login-verify — finish login using TOTP code or backup code
-router.post("/2fa/login-verify", async (req, res) => {
-  try {
-    const { challengeToken, code } = req.body;
-    if (!challengeToken || !code) {
-      return res.status(400).json({ error: "Challenge token and code are required." });
-    }
-
-    let payload;
+router.post(
+  "/2fa/login-verify",
+  rateLimitMiddleware({
+    limiter: twoFactorIpLimiter,
+    message: "Too many two-factor verification attempts. Please try again later.",
+  }),
+  async (req, res) => {
     try {
-      payload = jwt.verify(challengeToken, JWT_SECRET);
-    } catch {
-      return res.status(401).json({ error: "2FA challenge expired. Please sign in again." });
-    }
-    if (payload.type !== "2fa_challenge") {
-      return res.status(400).json({ error: "Invalid challenge token." });
-    }
-
-    const user = await prisma.user.findUnique({ where: { id: payload.userId } });
-    if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
-      return res.status(401).json({ error: "Two-factor authentication is not active." });
-    }
-
-    let verified = verifyTotpCode(user.twoFactorSecret, code);
-    let usedBackupHash = null;
-
-    if (!verified) {
-      const hashedInput = hashBackupCode(code);
-      if (user.twoFactorBackupCodes.includes(hashedInput)) {
-        verified = true;
-        usedBackupHash = hashedInput;
+      const challengeToken = req.body?.challengeToken;
+      const code = req.body?.code;
+      if (typeof challengeToken !== "string" || typeof code !== "string" || !challengeToken || !code.trim()) {
+        return res.status(400).json({ error: "Challenge token and code are required." });
       }
-    }
 
-    if (!verified) {
-      return res.status(401).json({ error: "Invalid authenticator or backup code." });
-    }
+      const tokenKey = hashToken(challengeToken);
+      const tokenCheck = twoFactorTokenLimiter.check(tokenKey);
+      if (!tokenCheck.allowed) {
+        return sendRateLimited(
+          res,
+          tokenCheck,
+          "Too many invalid two-factor codes for this sign-in. Please sign in again."
+        );
+      }
 
-    if (usedBackupHash) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          twoFactorBackupCodes: user.twoFactorBackupCodes.filter((h) => h !== usedBackupHash),
-        },
-      });
-    }
+      let payload;
+      try {
+        payload = jwt.verify(challengeToken, JWT_SECRET);
+      } catch {
+        return res.status(401).json({ error: "2FA challenge expired. Please sign in again." });
+      }
+      if (!payload || payload.type !== "2fa_challenge") {
+        return res.status(400).json({ error: "Invalid challenge token." });
+      }
 
-    setAuthCookie(res, user.id);
-    return res.json({ user: safeUserFromRow(user), backupCodeUsed: Boolean(usedBackupHash) });
-  } catch (err) {
-    console.error("2FA login verify error:", err);
-    return res.status(500).json({ error: "Failed to verify two-factor code." });
+      const user = await prisma.user.findUnique({ where: { id: payload.userId } });
+      if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
+        return res.status(401).json({ error: "Two-factor authentication is not active." });
+      }
+
+      let verified = verifyTotpCode(user.twoFactorSecret, code);
+      let usedBackupHash = null;
+
+      if (!verified) {
+        const hashedInput = hashBackupCode(code);
+        if (user.twoFactorBackupCodes.includes(hashedInput)) {
+          verified = true;
+          usedBackupHash = hashedInput;
+        }
+      }
+
+      if (!verified) {
+        twoFactorTokenLimiter.consume(tokenKey);
+        return res.status(401).json({ error: "Invalid authenticator or backup code." });
+      }
+
+      twoFactorTokenLimiter.reset(tokenKey);
+
+      if (usedBackupHash) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            twoFactorBackupCodes: user.twoFactorBackupCodes.filter((h) => h !== usedBackupHash),
+          },
+        });
+      }
+
+      setAuthCookie(res, user.id);
+      return res.json({ user: safeUserFromRow(user), backupCodeUsed: Boolean(usedBackupHash) });
+    } catch (err) {
+      console.error("2FA login verify error:", err);
+      return res.status(500).json({ error: "Failed to verify two-factor code." });
+    }
   }
-});
+);
 
 // POST /api/auth/2fa/setup — generate TOTP secret + QR code data URI
 router.post("/2fa/setup", requireAuth, async (req, res) => {
@@ -374,7 +438,13 @@ router.post("/2fa/disable", requireAuth, async (req, res) => {
 });
 
 // POST /api/auth/forgot-password
-router.post("/forgot-password", async (req, res) => {
+router.post(
+  "/forgot-password",
+  rateLimitMiddleware({
+    limiter: forgotPasswordIpLimiter,
+    message: "Too many password reset requests. Please try again later.",
+  }),
+  async (req, res) => {
   try {
     const email = String(req.body.email || "").trim().toLowerCase();
     if (!email) {

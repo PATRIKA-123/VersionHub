@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: versionhub
+    runtime: node
+    plan: free
+    healthCheckPath: /api/health
+    buildCommand: npm --prefix packages/server install --include=dev && npm --prefix packages/server exec prisma generate && npm --prefix packages/web install --include=dev && npm --prefix packages/web run build
+    startCommand: npm --prefix packages/server start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22
+      - key: AUTO_SEED_DEMO
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
