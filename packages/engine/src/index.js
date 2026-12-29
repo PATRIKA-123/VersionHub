@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   isValidHash,
+  hashContent,
   writeObject,
   writeRawObjectVerified,
   readObject,
@@ -161,6 +162,42 @@ export function createBranch(vhDir, branchName) {
   return { name: branchName, commitHash: currentCommit };
 }
 
+function readTree(vhDir, commitHash) {
+  const commit = JSON.parse(readObject(vhDir, commitHash).content.toString("utf8"));
+  return JSON.parse(readObject(vhDir, commit.tree).content.toString("utf8"));
+}
+
+// Throws if moving to commitHash would overwrite work that is not committed.
+export function assertSafeToCheckout(vhDir, commitHash) {
+  const repoRoot = path.resolve(path.dirname(vhDir));
+  const headRef = getHeadRef(vhDir);
+  const head = headRef ? readRef(vhDir, headRef) : null;
+  const headTree = head ? readTree(vhDir, head) : {};
+  const index = readIndex(vhDir);
+  const target = readTree(vhDir, commitHash);
+  const atRisk = new Set();
+
+  // Staged but not committed
+  for (const [file, hash] of Object.entries(index)) {
+    if (headTree[file] !== hash) atRisk.add(file);
+  }
+
+  // Edited or untracked files that the checkout would overwrite or delete
+  for (const file of new Set([...Object.keys(index), ...Object.keys(target)])) {
+    const abs = path.resolve(repoRoot, file);
+    if (!fs.existsSync(abs)) continue;
+    const data = fs.readFileSync(abs);
+    const hash = hashContent(Buffer.concat([Buffer.from(`blob ${data.length}\0`), data]));
+    if (hash !== index[file] && hash !== target[file]) atRisk.add(file);
+  }
+
+  if (atRisk.size > 0) {
+    throw new Error(
+      `Your uncommitted changes would be lost: ${[...atRisk].join(", ")}. Commit them or move them first.`
+    );
+  }
+}
+
 export function restoreTree(vhDir, commitHash) {
   const { content: commitRaw } = readObject(vhDir, commitHash);
   const commitData = JSON.parse(commitRaw.toString("utf8"));
@@ -202,6 +239,7 @@ export function switchBranch(vhDir, branchName) {
     throw new Error(`Branch '${branchName}' does not exist`);
   }
 
+  assertSafeToCheckout(vhDir, commitHash);
   restoreTree(vhDir, commitHash);
   fs.writeFileSync(path.join(vhDir, "HEAD"), `ref: ${branchRef}\n`);
 

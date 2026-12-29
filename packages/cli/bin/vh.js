@@ -16,6 +16,8 @@ import {
   createBranch,
   switchBranch,
   restoreTree,
+  assertSafeToCheckout,
+  readObject,
   writeRawObjectVerified,
   verifyObjects,
   isValidHash,
@@ -277,10 +279,21 @@ try {
         writeRawObjectVerified(vhDir, obj.hash, Buffer.from(obj.data, "base64"));
       }
 
-      writeRef(vhDir, `refs/heads/${branch}`, body.commitHash);
+      // Refuse to move the branch if it has commits the server does not have
+      const local = readRef(vhDir, `refs/heads/${branch}`);
+      let cursor = body.commitHash;
+      while (local && cursor && cursor !== local) {
+        cursor = JSON.parse(readObject(vhDir, cursor).content.toString("utf8")).parent;
+      }
+      if (local && cursor !== local) {
+        console.error(`Pull stopped: local '${branch}' has commits that are not on the server.`);
+        process.exit(1);
+      }
       if (currentBranch === branch) {
+        assertSafeToCheckout(vhDir, body.commitHash);
         restoreTree(vhDir, body.commitHash);
       }
+      writeRef(vhDir, `refs/heads/${branch}`, body.commitHash);
       console.log(
         `Pulled ${branch} (${body.commitHash.slice(0, 8)}) with ${body.objects.length} verified objects`
       );
