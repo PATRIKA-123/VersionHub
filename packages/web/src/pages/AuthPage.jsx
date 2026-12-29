@@ -74,6 +74,11 @@ export default function AuthPage({ initialMode = "login", onAuth, onAuthenticate
       setLoading(true);
       try {
         const response = await authApi.google(tokenResponse.access_token);
+        if (response.data.requiresTwoFactor) {
+          setChallengeToken(response.data.challengeToken);
+          switchMode("2fa");
+          return;
+        }
         await notifyAuth?.(response.data.user);
         navigate(returnTo, { replace: true });
       } catch (authError) {

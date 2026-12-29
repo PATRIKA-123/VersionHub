@@ -1,4 +1,5 @@
 import { Server } from "socket.io";
+import { isSessionCurrent } from "./authChecks.js";
 import jwt from "jsonwebtoken";
 import * as Y from "yjs";
 import { prisma } from "./prisma.js";
@@ -136,9 +137,11 @@ export function initRealtime(httpServer, allowedOrigins) {
       }
       const user = await prisma.user.findUnique({
         where: { id: payload.userId },
-        select: publicProfileSelect,
+        select: { ...publicProfileSelect, sessionsValidFrom: true },
       });
-      socket.data.user = user || null;
+      const current = user && isSessionCurrent(payload, user.sessionsValidFrom);
+      if (current) delete user.sessionsValidFrom;
+      socket.data.user = current ? user : null;
       return next();
     } catch {
       socket.data.user = null;

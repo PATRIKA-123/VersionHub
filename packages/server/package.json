@@ -7,7 +7,7 @@
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "mail:test": "node scripts/test-mail.js",
-    "test": "node --test test/tokenScopes.test.js"
+    "test": "node --test test/tokenScopes.test.js test/authChecks.test.js"
   },
   "keywords": [],
   "author": "",

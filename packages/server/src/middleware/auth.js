@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "../lib/prisma.js";
 import { COOKIE_NAME, JWT_SECRET, publicUserSelect } from "../lib/config.js";
 import { tokenDenial } from "../lib/tokenScopes.js";
+import { isSessionCurrent } from "../lib/authChecks.js";
 
 async function resolveUserFromRequest(req) {
   // 1. CLI / API Personal Access Token (Authorization: Bearer vh_...)
@@ -54,10 +55,14 @@ async function resolveUserFromRequest(req) {
     }
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
-      select: publicUserSelect,
+      select: { ...publicUserSelect, sessionsValidFrom: true },
     });
     if (!user) return { error: "User no longer exists" };
-    return { user, authType: "cookie", tokenScopes: ["*"] };
+    const { sessionsValidFrom, ...publicUser } = user;
+    if (!isSessionCurrent(payload, sessionsValidFrom)) {
+      return { error: "Invalid or expired session" };
+    }
+    return { user: publicUser, authType: "cookie", tokenScopes: ["*"] };
   } catch {
     return { error: "Invalid or expired session" };
   }

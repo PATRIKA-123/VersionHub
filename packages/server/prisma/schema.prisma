@@ -16,6 +16,7 @@ model User {
   username             String    @unique
   email                String    @unique
   passwordHash         String?
+  sessionsValidFrom    DateTime?
   googleId             String?   @unique
   displayName          String?
   bio                  String?

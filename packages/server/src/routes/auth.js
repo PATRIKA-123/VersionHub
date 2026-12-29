@@ -16,6 +16,7 @@ import {
   verifyTotpCode,
 } from "../lib/totp.js";
 import { buildAppUrl, sendEmail } from "../lib/mailer.js";
+import { isOurGoogleToken } from "../lib/authChecks.js";
 
 const router = Router();
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -122,6 +123,7 @@ async function resolveGoogleIdentity({ credential, accessToken }) {
       audience: process.env.GOOGLE_CLIENT_ID,
     });
     const payload = ticket.getPayload();
+    if (!payload?.email_verified) throw new Error("Google email is not verified");
     return {
       googleId: payload?.sub,
       email: payload?.email?.toLowerCase(),
@@ -131,11 +133,19 @@ async function resolveGoogleIdentity({ credential, accessToken }) {
   }
 
   if (accessToken) {
+    // userinfo works for any app's token, so first check who the token was made for
+    const check = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!check.ok || !isOurGoogleToken(await check.json(), process.env.GOOGLE_CLIENT_ID)) {
+      throw new Error("Google token was not issued to this app");
+    }
     const response = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!response.ok) throw new Error("Invalid Google access token");
     const profile = await response.json();
+    if (profile.email_verified !== true) throw new Error("Google email is not verified");
     return {
       googleId: profile?.sub,
       email: profile?.email?.toLowerCase(),
@@ -418,7 +428,7 @@ router.post("/reset-password", async (req, res) => {
 
     const passwordHash = await bcrypt.hash(String(password), 10);
     await prisma.$transaction([
-      prisma.user.update({ where: { id: record.userId }, data: { passwordHash } }),
+      prisma.user.update({ where: { id: record.userId }, data: { passwordHash, sessionsValidFrom: new Date() } }),
       prisma.emailToken.update({ where: { id: record.id }, data: { usedAt: new Date() } }),
     ]);
 
@@ -495,27 +505,43 @@ router.post("/google", async (req, res) => {
 
     const { email, googleId, name, picture } = identity;
 
-    let user = await prisma.user.findFirst({
-      where: { OR: [{ googleId }, { email }] },
-      select: publicUserSelect,
-    });
+    const existing =
+      (await prisma.user.findUnique({ where: { googleId } })) ||
+      (await prisma.user.findUnique({ where: { email } }));
+    let user;
 
-    if (user) {
-      const existingAuth = await prisma.user.findUnique({
-        where: { id: user.id },
-        select: { googleId: true, avatarUrl: true, emailVerifiedAt: true },
-      });
-      if (!existingAuth?.googleId || !existingAuth?.emailVerifiedAt) {
-        user = await prisma.user.update({
-          where: { id: user.id },
-          data: {
-            googleId,
-            avatarUrl: existingAuth?.avatarUrl || picture,
-            emailVerifiedAt: existingAuth?.emailVerifiedAt || new Date(),
-          },
-          select: publicUserSelect,
-        });
+    if (existing) {
+      if (existing.googleId && existing.googleId !== googleId) {
+        return res.status(409).json({ error: "This email is linked to another Google account." });
       }
+      const data = { googleId, avatarUrl: existing.avatarUrl || picture };
+
+      // Nobody proved they owned this email, so whoever registered it loses access
+      const unproven = !existing.emailVerifiedAt && !existing.googleId;
+      if (unproven) {
+        Object.assign(data, {
+          passwordHash: null,
+          twoFactorEnabled: false,
+          twoFactorSecret: null,
+          twoFactorBackupCodes: [],
+          sessionsValidFrom: new Date(),
+        });
+        await prisma.accessToken.deleteMany({ where: { userId: existing.id } });
+      }
+      data.emailVerifiedAt = existing.emailVerifiedAt || new Date();
+
+      const updated = await prisma.user.update({ where: { id: existing.id }, data });
+
+      // Google sign-in must not skip two-factor authentication
+      if (updated.twoFactorEnabled && updated.twoFactorSecret) {
+        const challengeToken = jwt.sign(
+          { userId: updated.id, type: "2fa_challenge" },
+          JWT_SECRET,
+          { expiresIn: "5m" }
+        );
+        return res.json({ requiresTwoFactor: true, challengeToken });
+      }
+      user = safeUserFromRow(updated);
     } else {
       const base =
         email.split("@")[0].toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 30) || "user";
