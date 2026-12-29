@@ -4,8 +4,8 @@ services:
     runtime: node
     plan: free
     healthCheckPath: /api/health
-    buildCommand: npm --prefix packages/server install --include=dev && npm --prefix packages/server exec prisma generate && npm --prefix packages/web install --include=dev && npm --prefix packages/web run build
-    startCommand: npm --prefix packages/server start
+    buildCommand: npm --prefix packages/server install --include=dev && (cd packages/server && npx prisma generate) && npm --prefix packages/web install --include=dev && npm --prefix packages/web run build
+    startCommand: cd packages/server && npm start
     envVars:
       - key: NODE_ENV
         value: production
